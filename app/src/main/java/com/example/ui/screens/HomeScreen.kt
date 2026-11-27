@@ -16,7 +16,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,7 +30,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -45,7 +43,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.ReceiptLong
@@ -55,7 +52,6 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -178,26 +174,6 @@ fun HomeScreen(
         }
     }
 
-    val samplePhrases = remember(language) {
-        when (language) {
-            AppLanguage.UR -> listOf(
-                "do hazaar ka grocery",
-                "chai 150 aur careem 450",
-                "Split dinner 4500 with Sara and Ahmed"
-            )
-            AppLanguage.PA -> listOf(
-                "dhai sau da samosa te chai",
-                "do kilo aloo 400",
-                "Rs 1200 petrol"
-            )
-            AppLanguage.EN -> listOf(
-                "Spent $14 on burger at McDonald's",
-                "Burger 800, taxi 350, and 200 for water",
-                "Split dinner 4500 with Sara and Ahmed"
-            )
-        }
-    }
-
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -249,7 +225,7 @@ fun HomeScreen(
                                         modifier = Modifier.size(14.dp)
                                     )
                                     Text(
-                                        text = if (ui.isOnline) "Synced" else "Offline Cache",
+                                        text = if (ui.isOnline) "AI Ready" else "Offline",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = if (ui.isOnline) MintBright else AmberBright
                                     )
@@ -703,25 +679,6 @@ fun HomeScreen(
 
                     if (isBusy) {
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    }
-
-                    // Quick try phrases + Receipt + Bank SMS actions
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        samplePhrases.forEach { sample ->
-                            AssistChip(
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onSubmitCapture(sample, ExpenseSource.VOICE)
-                                },
-                                leadingIcon = {
-                                    Icon(Icons.Filled.GraphicEq, contentDescription = null, modifier = Modifier.size(16.dp))
-                                },
-                                label = { Text(sample, maxLines = 1) }
-                            )
-                        }
                     }
 
                     Row(

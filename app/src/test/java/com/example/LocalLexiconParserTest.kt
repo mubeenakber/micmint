@@ -49,7 +49,6 @@ class LocalLexiconParserTest {
         val rules = listOf(
             MerchantRule(
                 id = "r1",
-                userId = "u1",
                 aliasNormalized = "chai stop",
                 canonicalMerchant = "Chai Stop DHA",
                 category = "Household Services"

@@ -2,12 +2,15 @@
 
 **Log spending in 3 seconds. Raise your financial IQ.**
 
-MicMint is an offline-first Android personal and household expense tracker built with **Kotlin**, **Jetpack Compose**, **Material Design 3**, and **Firebase**. Speak naturally, type discreetly in Whisper Mode, snap a receipt, or share a bank SMS alert—MicMint logs entries instantly to local storage and syncs across devices.
+MicMint is an offline-first Android personal and household expense tracker built with **Kotlin**, **Jetpack Compose**, **Material Design 3**, **Room (SQLite)**, and **Firebase AI Logic**. No sign-in or account is required—open the app and start logging immediately by voice, discreet Whisper text, receipt photo, or bank SMS alert.
 
 ---
 
 ## Key Features
 
+- **Zero Sign-In, Local-First Privacy**
+  - Opens directly to your expense dashboard with zero login required.
+  - All expenses, budgets, learned merchant rules, and split ledgers are stored privately on-device using **Room (SQLite)**.
 - **Zero-Wait Expense Capture & Voice Logging**
   - **Voice Recording:** Tap the mic to record natural speech; MicMint processes audio in the background so you can keep logging or browsing without waiting.
   - **Whisper Mode:** Discreet one-line text logging for public spaces—parses amounts, merchants, categories, and multi-item splits in milliseconds.
@@ -24,8 +27,8 @@ MicMint is an offline-first Android personal and household expense tracker built
 - **Budgets, Guardrails & Weekly Insights**
   - Real-time category budgets with remaining safe-to-spend balances, rollover support, and alerts at 70%, 90%, and 100%.
   - Forgiving logging streaks, recurring-merchant detection, weekly spending recap, and **CSV / JSON export**.
-- **Shared Household Wallets**
-  - Create or join shared wallets with a 6-character invite code for couples, roommates, or families, and mark split expenses as settled.
+- **Couples & Household Split Ledger**
+  - Track shared household or trip expenses on-device, pick who paid, and mark splits as settled in one tap.
 - **Daily Financial Quote of the Day**
   - Daily financial IQ quote card with English & Urdu insights, actionable tips, and optional scheduled notifications.
 
@@ -34,20 +37,20 @@ MicMint is an offline-first Android personal and household expense tracker built
 ## Requirements
 
 - **Android:** Android 7.0 (API 24) or higher (`targetSdk = 36`)
-- **Account:** Google account for sign-in and cloud sync
+- **Account:** None required! Everything works locally out of the box.
 - **Optional Permissions:**
   - `RECORD_AUDIO` — only used when recording voice notes (Whisper text logging works without microphone access)
   - `POST_NOTIFICATIONS` — optional for daily Financial Quote and budget guardrail alerts
-  - `INTERNET` / `ACCESS_NETWORK_STATE` — cloud sync, Google Sign-In, voice transcription, receipt scanning, and weekly AI insights
+  - `INTERNET` / `ACCESS_NETWORK_STATE` — optional for AI voice transcription, receipt scanning, and weekly AI insights
 
 ---
 
 ## How to Download & Install (For Mobile Users)
 
-1. Go to the **Releases** section of this GitHub repository and download the latest `.apk` file (e.g., `app-debug.apk` or the release APK).
+1. Go to the **Releases** section of this GitHub repository and download the latest `.apk` file.
 2. On your Android phone, open the downloaded `.apk` file.
 3. If prompted by Android, enable **Install unknown apps** for your browser or file manager.
-4. Tap **Install**, open **MicMint**, and sign in with Google to start logging expenses.
+4. Tap **Install** and open **MicMint**—no login needed.
 
 ---
 
@@ -65,14 +68,11 @@ MicMint is an offline-first Android personal and household expense tracker built
    git clone <your-repo-url>
    cd <repo-folder>
    ```
-2. **Firebase configuration:**
-   - The project includes `app/google-services.json` and `app/src/main/res/values/firebase_applet_config.xml`.
-   - If you connect your own Firebase project or sign the APK with a different local keystore, register your keystore's **SHA-1** and **SHA-256** fingerprints in the Firebase Console under **Project Settings → Your Android App** so Google Sign-In (`CredentialManager`) and App Check work properly.
-3. **Build the APK in Android Studio:**
+2. **Build the APK in Android Studio:**
    - Open the project folder in Android Studio and allow Gradle sync to complete.
    - Select **Build → Build Bundle(s) / APK(s) → Build APK(s)**.
    - Locate the generated APK at `app/build/outputs/apk/debug/app-debug.apk`.
-4. **Or build via Gradle CLI:**
+3. **Or build via Gradle CLI:**
    ```bash
    gradle assembleDebug
    ```
@@ -91,5 +91,5 @@ gradle :app:testDebugUnitTest --tests "com.example.FastEntryAndDomainTest" --tes
 
 - **UI:** Jetpack Compose, Material Design 3, Navigation Compose
 - **Architecture:** MVVM with Kotlin Coroutines & `StateFlow`
-- **Backend & AI:** Firebase Authentication (Jetpack Credential Manager + Google Sign-In), Cloud Firestore (with persistent offline cache), Firebase AI Logic, Firebase App Check
-- **Preferences:** Jetpack DataStore
+- **Local Database & Preferences:** Room (SQLite + KSP), Jetpack DataStore
+- **AI Features:** Firebase AI Logic & Firebase App Check (no sign-in required)

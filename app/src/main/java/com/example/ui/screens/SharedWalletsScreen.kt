@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import android.content.Intent
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -22,10 +21,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -35,9 +32,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -48,7 +43,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -66,27 +60,24 @@ import com.example.ui.theme.JetBrainsMonoFontFamily
 @Composable
 fun SharedWalletsScreen(
     ui: MicMintDashboardUi,
-    currentUserId: String,
     onSelectWallet: (String) -> Unit,
-    onCreateWallet: (name: String, currency: SupportedCurrency, budgetText: String) -> Unit,
-    onJoinWallet: (inviteCode: String) -> Unit,
+    onCreateWallet: (name: String, currency: SupportedCurrency, budgetText: String, membersText: String) -> Unit,
     onLogSharedExpense: (
         wallet: SharedWallet,
+        paidByLabel: String,
         merchant: String,
         amountMajorText: String,
         category: String,
         splitTypeCode: String,
         note: String
     ) -> Unit,
-    onToggleSettled: (walletId: String, expense: SharedExpense) -> Unit,
-    onDeleteSharedExpense: (walletId: String, expenseId: String) -> Unit
+    onToggleSettled: (expense: SharedExpense) -> Unit,
+    onDeleteSharedExpense: (expenseId: String) -> Unit
 ) {
-    val context = LocalContext.current
     val grouping = NumberGrouping.fromCode(ui.profile.numberGrouping)
     val selectedWallet = ui.sharedWallets.firstOrNull { it.id == ui.selectedWalletId } ?: ui.sharedWallets.firstOrNull()
 
     var showCreateDialog by remember { mutableStateOf(false) }
-    var showJoinDialog by remember { mutableStateOf(false) }
     var showAddSharedDialog by remember { mutableStateOf(false) }
 
     LazyColumn(
@@ -95,30 +86,15 @@ fun SharedWalletsScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            Button(
+                onClick = { showCreateDialog = true },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("create_shared_wallet_button")
             ) {
-                Button(
-                    onClick = { showCreateDialog = true },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("create_shared_wallet_button")
-                ) {
-                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Create Wallet")
-                }
-                OutlinedButton(
-                    onClick = { showJoinDialog = true },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("join_shared_wallet_button")
-                ) {
-                    Icon(Icons.Filled.GroupAdd, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Join via Code")
-                }
+                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Create Household / Split Ledger")
             }
         }
 
@@ -142,9 +118,9 @@ fun SharedWalletsScreen(
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(44.dp)
                         )
-                        Text("Couples & Household Mode", style = MaterialTheme.typography.titleMedium)
+                        Text("Couples & Household Split Ledger", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            text = "Create a shared wallet for groceries, rent, or trips—invite your partner with a 6-character code and settle splits in one tap.",
+                            text = "Track shared groceries, rent, or trip splits on-device—record who paid and settle balances in one tap without needing an account.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -182,34 +158,12 @@ fun SharedWalletsScreen(
                             modifier = Modifier.padding(18.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column {
-                                    Text(wallet.name, style = MaterialTheme.typography.headlineSmall)
-                                    Text(
-                                        text = "Members: ${wallet.memberLabels.joinToString(", ")}",
-                                        style = MaterialTheme.typography.bodyMedium
-                                    )
-                                }
-                                OutlinedButton(
-                                    onClick = {
-                                        val share = Intent(Intent.ACTION_SEND).apply {
-                                            type = "text/plain"
-                                            putExtra(
-                                                Intent.EXTRA_TEXT,
-                                                "Join my '${wallet.name}' shared wallet on MicMint! Use invite code: ${wallet.inviteCode}"
-                                            )
-                                        }
-                                        context.startActivity(Intent.createChooser(share, "Share Invite Code"))
-                                    }
-                                ) {
-                                    Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text(wallet.inviteCode)
-                                }
+                            Column {
+                                Text(wallet.name, style = MaterialTheme.typography.headlineSmall)
+                                Text(
+                                    text = "Members: ${wallet.memberLabels.joinToString(", ")}",
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
                             }
 
                             Row(
@@ -286,7 +240,7 @@ fun SharedWalletsScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                IconButton(onClick = { onToggleSettled(wallet.id, exp) }) {
+                                IconButton(onClick = { onToggleSettled(exp) }) {
                                     Icon(
                                         imageVector = if (exp.settled) Icons.Filled.CheckCircle else Icons.Filled.RadioButtonUnchecked,
                                         contentDescription = if (exp.settled) "Settled" else "Mark settled",
@@ -308,15 +262,13 @@ fun SharedWalletsScreen(
                                     fontFamily = JetBrainsMonoFontFamily,
                                     fontWeight = FontWeight.Bold
                                 )
-                                if (exp.paidByUid == currentUserId || wallet.ownerId == currentUserId) {
-                                    IconButton(onClick = { onDeleteSharedExpense(wallet.id, exp.id) }) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Delete,
-                                            contentDescription = "Delete shared expense",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
+                                IconButton(onClick = { onDeleteSharedExpense(exp.id) }) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Delete,
+                                        contentDescription = "Delete shared expense",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
                                 }
                             }
                         }
@@ -328,22 +280,30 @@ fun SharedWalletsScreen(
 
     if (showCreateDialog) {
         var name by remember { mutableStateOf("") }
+        var membersText by remember { mutableStateOf("Me, Partner") }
         var budgetText by remember { mutableStateOf("50000") }
         var selectedCurrency by remember { mutableStateOf(SupportedCurrency.fromCode(ui.profile.defaultCurrency)) }
 
         AlertDialog(
             onDismissRequest = { showCreateDialog = false },
-            title = { Text("Create Shared Wallet") },
+            title = { Text("Create Split Ledger") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
                         value = name,
                         onValueChange = { name = it },
-                        label = { Text("Wallet name (e.g. Home, Trip)") },
+                        label = { Text("Ledger name (e.g. Home, Trip)") },
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("shared_wallet_name_input")
+                    )
+                    OutlinedTextField(
+                        value = membersText,
+                        onValueChange = { membersText = it },
+                        label = { Text("Members (comma-separated)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
                         value = budgetText,
@@ -371,7 +331,7 @@ fun SharedWalletsScreen(
                 Button(
                     onClick = {
                         if (name.isNotBlank()) {
-                            onCreateWallet(name, selectedCurrency, budgetText)
+                            onCreateWallet(name, selectedCurrency, budgetText, membersText)
                             showCreateDialog = false
                         }
                     },
@@ -384,40 +344,10 @@ fun SharedWalletsScreen(
         )
     }
 
-    if (showJoinDialog) {
-        var code by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showJoinDialog = false },
-            title = { Text("Join Shared Wallet") },
-            text = {
-                OutlinedTextField(
-                    value = code,
-                    onValueChange = { code = it.uppercase() },
-                    label = { Text("6-character invite code") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("join_wallet_code_input")
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onJoinWallet(code)
-                        showJoinDialog = false
-                    },
-                    enabled = code.trim().length >= 6
-                ) { Text("Join") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showJoinDialog = false }) { Text("Cancel") }
-            }
-        )
-    }
-
     if (showAddSharedDialog && selectedWallet != null) {
         var merchant by remember { mutableStateOf("") }
         var amountText by remember { mutableStateOf("") }
+        var paidBy by remember { mutableStateOf(selectedWallet.memberLabels.firstOrNull() ?: "Me") }
         var category by remember { mutableStateOf(MicMintCategories.defaultCategories.first()) }
         var splitType by remember { mutableStateOf(SplitType.EQUAL) }
         var note by remember { mutableStateOf("") }
@@ -442,6 +372,19 @@ fun SharedWalletsScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    Text("Paid By", style = MaterialTheme.typography.labelMedium)
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        selectedWallet.memberLabels.forEach { member ->
+                            FilterChip(
+                                selected = paidBy == member,
+                                onClick = { paidBy = member },
+                                label = { Text(member) }
+                            )
+                        }
+                    }
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -478,7 +421,7 @@ fun SharedWalletsScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        onLogSharedExpense(selectedWallet, merchant, amountText, category, splitType.code, note)
+                        onLogSharedExpense(selectedWallet, paidBy, merchant, amountText, category, splitType.code, note)
                         showAddSharedDialog = false
                     },
                     enabled = merchant.isNotBlank() && amountText.isNotBlank()

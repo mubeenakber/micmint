@@ -5,12 +5,14 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -47,14 +49,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -63,9 +62,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
@@ -74,7 +73,6 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.ai.MicMintAiService
-import com.example.auth.signOutUser
 import com.example.data.MicMintRepository
 import com.example.firebase.configureAppCheck
 import com.example.model.AppLanguage
@@ -82,22 +80,31 @@ import com.example.model.Expense
 import com.example.model.NumberGrouping
 import com.example.model.SupportedCurrency
 import com.example.notifications.QuoteNotificationManager
+import com.example.security.AppSecurityConfig
+import com.example.security.AppSecurityStore
+import com.example.security.BiometricAuthHelper
+import com.example.security.DeviceSecurityStatus
+import com.example.security.LockClockPolicy
+import com.example.security.LockTimeoutOption
 import com.example.ui.DataState
 import com.example.ui.MicMintViewModel
-import com.example.ui.screens.AuthScreen
+import com.example.ui.screens.AppLockScreen
 import com.example.ui.screens.BankSmsParserSheet
 import com.example.ui.screens.BudgetsScreen
 import com.example.ui.screens.DailyQuoteDialog
 import com.example.ui.screens.ExpenseEditBottomSheet
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.InsightsScreen
+import com.example.ui.screens.OnboardingGuideScreen
+import com.example.ui.screens.PinDialogMode
+import com.example.ui.screens.PinSetupDialog
 import com.example.ui.screens.ReceiptReconcileDialog
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SharedWalletsScreen
+import com.example.ui.theme.EmeraldDeep
 import com.example.ui.theme.MicMintTheme
-import com.google.firebase.Firebase
-import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.auth
+import com.example.ui.theme.MintBright
+import kotlinx.coroutines.launch
 
 private enum class MicMintRoute(
     val route: String,
@@ -112,12 +119,23 @@ private enum class MicMintRoute(
     SETTINGS("settings", R.string.nav_settings, Icons.Filled.Settings, Icons.Outlined.Settings)
 }
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
+    private lateinit var securityStore: AppSecurityStore
     private val launchOpenQuote = mutableStateOf(false)
     private val launchSharedSms = mutableStateOf<String?>(null)
     private val showMicRationaleDialog = mutableStateOf(false)
     private val micPermissionError = mutableStateOf<String?>(null)
     private val showOpenSettingsDialog = mutableStateOf(false)
+    private val isSessionUnlocked = mutableStateOf(false)
+    private val deviceSecurityStatus = mutableStateOf(
+        DeviceSecurityStatus(
+            biometricReady = false,
+            biometricNoneEnrolled = false,
+            deviceCredentialReady = false
+        )
+    )
+    private var latestSecurityConfig = AppSecurityConfig()
+    private var lastBackgroundedElapsedMillis: Long? = null
     private var pendingMicGrantedAction: (() -> Unit)? = null
 
     private val recordAudioPermissionLauncher = registerForActivityResult(
@@ -145,23 +163,217 @@ class MainActivity : ComponentActivity() {
         // STEP 1: Configure App Check with launch intent before UI or Firebase operations
         configureAppCheck(this, intent)
         enableEdgeToEdge()
+        securityStore = AppSecurityStore(applicationContext)
+        deviceSecurityStatus.value = BiometricAuthHelper.checkStatus(this)
         QuoteNotificationManager.ensureChannels(this)
         handleIncomingIntent(intent)
 
         setContent {
+            val securityConfig by securityStore.state.collectAsStateWithLifecycle(
+                initialValue = AppSecurityConfig()
+            )
+            var showGuideOverlay by remember { mutableStateOf(false) }
+            var openSettingsTabRequest by remember { mutableStateOf(false) }
+            var pinDialogMode by remember { mutableStateOf<PinDialogMode?>(null) }
+            var biometricError by remember { mutableStateOf<String?>(null) }
+            var showNoBiometricSetupDialog by remember { mutableStateOf(false) }
+
+            LaunchedEffect(securityConfig) {
+                latestSecurityConfig = securityConfig
+            }
+
             MicMintTheme {
                 Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    MicMintRoot(
-                        openQuoteFlag = launchOpenQuote.value,
-                        onQuoteHandled = { launchOpenQuote.value = false },
-                        sharedSmsText = launchSharedSms.value,
-                        onSharedSmsHandled = { launchSharedSms.value = null },
-                        micPermissionError = micPermissionError.value,
-                        onDismissMicPermissionError = { micPermissionError.value = null },
-                        onRequestMicrophoneAndRun = { onGranted ->
-                            ensureRecordAudioPermission(onGranted)
+                    when {
+                        !securityConfig.loaded -> {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(EmeraldDeep),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(color = MintBright)
+                            }
                         }
-                    )
+                        securityConfig.isLockEnabled && !isSessionUnlocked.value -> {
+                            AppLockScreen(
+                                hasPin = securityConfig.hasPin,
+                                biometricEnabled = securityConfig.biometricEnabled,
+                                onVerifyPin = { pin -> securityStore.verifyPin(pin) },
+                                onTriggerBiometric = {
+                                    biometricError = null
+                                    BiometricAuthHelper.authenticate(
+                                        activity = this@MainActivity,
+                                        hasAppPinFallback = securityConfig.hasPin,
+                                        onSuccess = {
+                                            biometricError = null
+                                            isSessionUnlocked.value = true
+                                        },
+                                        onUseAppPin = {
+                                            biometricError = null
+                                        },
+                                        onCancelled = { },
+                                        onError = { msg -> biometricError = msg }
+                                    )
+                                },
+                                biometricError = biometricError,
+                                onUnlockSuccess = {
+                                    biometricError = null
+                                    isSessionUnlocked.value = true
+                                }
+                            )
+                        }
+                        !securityConfig.hasSeenOnboarding || showGuideOverlay -> {
+                            OnboardingGuideScreen(
+                                isReplay = securityConfig.hasSeenOnboarding && showGuideOverlay,
+                                onFinish = {
+                                    showGuideOverlay = false
+                                    if (!securityConfig.hasSeenOnboarding) {
+                                        lifecycleScope.launch { securityStore.markOnboardingSeen() }
+                                    }
+                                },
+                                onSetupSecurity = {
+                                    showGuideOverlay = false
+                                    openSettingsTabRequest = true
+                                    if (!securityConfig.hasSeenOnboarding) {
+                                        lifecycleScope.launch { securityStore.markOnboardingSeen() }
+                                    }
+                                }
+                            )
+                        }
+                        else -> {
+                            MicMintApp(
+                                openQuoteFlag = launchOpenQuote.value,
+                                onQuoteHandled = { launchOpenQuote.value = false },
+                                sharedSmsText = launchSharedSms.value,
+                                onSharedSmsHandled = { launchSharedSms.value = null },
+                                openSettingsTabRequest = openSettingsTabRequest,
+                                onOpenSettingsTabHandled = { openSettingsTabRequest = false },
+                                micPermissionError = micPermissionError.value,
+                                onDismissMicPermissionError = { micPermissionError.value = null },
+                                onRequestMicrophoneAndRun = { onGranted ->
+                                    ensureRecordAudioPermission(onGranted)
+                                },
+                                securityConfig = securityConfig,
+                                deviceSecurityStatus = deviceSecurityStatus.value,
+                                onRequestCreatePin = { pinDialogMode = PinDialogMode.CREATE },
+                                onRequestChangePin = { pinDialogMode = PinDialogMode.CHANGE },
+                                onRequestRemovePin = { pinDialogMode = PinDialogMode.VERIFY_REMOVE },
+                                onToggleBiometric = { enable ->
+                                    val status = BiometricAuthHelper.checkStatus(this@MainActivity)
+                                    deviceSecurityStatus.value = status
+                                    if (enable) {
+                                        if (!status.canUsePhoneLock) {
+                                            showNoBiometricSetupDialog = true
+                                        } else {
+                                            BiometricAuthHelper.authenticate(
+                                                activity = this@MainActivity,
+                                                hasAppPinFallback = false,
+                                                title = "Enable Fingerprint / Face Lock",
+                                                subtitle = "Verify your identity to protect MicMint",
+                                                onSuccess = {
+                                                    lifecycleScope.launch {
+                                                        securityStore.setBiometricEnabled(true)
+                                                        isSessionUnlocked.value = true
+                                                    }
+                                                },
+                                                onError = {
+                                                    if (!status.biometricReady) {
+                                                        showNoBiometricSetupDialog = true
+                                                    }
+                                                }
+                                            )
+                                        }
+                                    } else {
+                                        if (status.canUsePhoneLock) {
+                                            BiometricAuthHelper.authenticate(
+                                                activity = this@MainActivity,
+                                                hasAppPinFallback = securityConfig.hasPin,
+                                                title = "Disable Fingerprint / Face Lock",
+                                                subtitle = "Confirm your identity to turn off biometric lock",
+                                                onSuccess = {
+                                                    lifecycleScope.launch {
+                                                        securityStore.setBiometricEnabled(false)
+                                                    }
+                                                },
+                                                onUseAppPin = {
+                                                    lifecycleScope.launch {
+                                                        securityStore.setBiometricEnabled(false)
+                                                    }
+                                                }
+                                            )
+                                        } else {
+                                            lifecycleScope.launch {
+                                                securityStore.setBiometricEnabled(false)
+                                            }
+                                        }
+                                    }
+                                },
+                                onOpenPhoneSecurity = {
+                                    BiometricAuthHelper.openDeviceSecuritySettings(this@MainActivity)
+                                },
+                                onSelectLockTimeout = { option ->
+                                    lifecycleScope.launch {
+                                        securityStore.setLockTimeoutSeconds(option.seconds)
+                                    }
+                                },
+                                onLockNow = {
+                                    biometricError = null
+                                    isSessionUnlocked.value = false
+                                },
+                                onOpenAppGuide = {
+                                    showGuideOverlay = true
+                                }
+                            )
+                        }
+                    }
+
+                    pinDialogMode?.let { mode ->
+                        PinSetupDialog(
+                            mode = mode,
+                            onVerifyCurrentPin = { pin -> securityStore.verifyPin(pin) },
+                            onSaveNewPin = { newPin ->
+                                securityStore.savePin(newPin)
+                                isSessionUnlocked.value = true
+                            },
+                            onRemovePin = {
+                                securityStore.clearPin()
+                            },
+                            onDismiss = { pinDialogMode = null }
+                        )
+                    }
+
+                    if (showNoBiometricSetupDialog) {
+                        AlertDialog(
+                            onDismissRequest = { showNoBiometricSetupDialog = false },
+                            title = { Text("Phone Biometric Lock Not Enrolled") },
+                            text = {
+                                Text(
+                                    "Your phone doesn't have Fingerprint, Face Unlock, or a screen lock set up yet. You can enroll it in Phone Settings or create a 4-digit App PIN right here."
+                                )
+                            },
+                            confirmButton = {
+                                Button(
+                                    onClick = {
+                                        showNoBiometricSetupDialog = false
+                                        BiometricAuthHelper.openDeviceSecuritySettings(this@MainActivity)
+                                    }
+                                ) {
+                                    Text("Phone Settings")
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(
+                                    onClick = {
+                                        showNoBiometricSetupDialog = false
+                                        pinDialogMode = PinDialogMode.CREATE
+                                    }
+                                ) {
+                                    Text("Set App PIN")
+                                }
+                            }
+                        )
+                    }
 
                     if (showMicRationaleDialog.value) {
                         AlertDialog(
@@ -235,11 +447,40 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        val bgAt = lastBackgroundedElapsedMillis
+        lastBackgroundedElapsedMillis = null
+        if (LockClockPolicy.shouldLockOnResume(
+                isLockEnabled = latestSecurityConfig.isLockEnabled,
+                isCurrentlyLocked = !isSessionUnlocked.value,
+                lockTimeoutSeconds = latestSecurityConfig.lockTimeoutSeconds,
+                backgroundedAtElapsedMillis = bgAt,
+                nowElapsedMillis = SystemClock.elapsedRealtime()
+            )
+        ) {
+            isSessionUnlocked.value = false
+        }
+    }
+
     override fun onResume() {
         super.onResume()
+        deviceSecurityStatus.value = BiometricAuthHelper.checkStatus(this)
         if (hasRecordAudioPermission()) {
             micPermissionError.value = null
             showOpenSettingsDialog.value = false
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) {
+            lastBackgroundedElapsedMillis = SystemClock.elapsedRealtime()
+            if (latestSecurityConfig.isLockEnabled &&
+                latestSecurityConfig.lockTimeoutSeconds == LockTimeoutOption.IMMEDIATE.seconds
+            ) {
+                isSessionUnlocked.value = false
+            }
         }
     }
 
@@ -285,66 +526,32 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-@Composable
-private fun MicMintRoot(
-    openQuoteFlag: Boolean,
-    onQuoteHandled: () -> Unit,
-    sharedSmsText: String?,
-    onSharedSmsHandled: () -> Unit,
-    micPermissionError: String?,
-    onDismissMicPermissionError: () -> Unit,
-    onRequestMicrophoneAndRun: (() -> Unit) -> Unit
-) {
-    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
-    DisposableEffect(Unit) {
-        val listener = FirebaseAuth.AuthStateListener { auth ->
-            currentUser = auth.currentUser
-        }
-        Firebase.auth.addAuthStateListener(listener)
-        onDispose { Firebase.auth.removeAuthStateListener(listener) }
-    }
-
-    val user = currentUser
-    if (user == null) {
-        AuthScreen(onAuthSuccess = { currentUser = Firebase.auth.currentUser })
-    } else {
-        key(user.uid) {
-            AuthenticatedMicMintApp(
-                currentUserId = user.uid,
-                displayName = user.displayName ?: user.email?.substringBefore("@") ?: "MicMint User",
-                email = user.email,
-                openQuoteFlag = openQuoteFlag,
-                onQuoteHandled = onQuoteHandled,
-                sharedSmsText = sharedSmsText,
-                onSharedSmsHandled = onSharedSmsHandled,
-                micPermissionError = micPermissionError,
-                onDismissMicPermissionError = onDismissMicPermissionError,
-                onRequestMicrophoneAndRun = onRequestMicrophoneAndRun
-            )
-        }
-    }
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AuthenticatedMicMintApp(
-    currentUserId: String,
-    displayName: String,
-    email: String?,
+private fun MicMintApp(
     openQuoteFlag: Boolean,
     onQuoteHandled: () -> Unit,
     sharedSmsText: String?,
     onSharedSmsHandled: () -> Unit,
+    openSettingsTabRequest: Boolean,
+    onOpenSettingsTabHandled: () -> Unit,
     micPermissionError: String?,
     onDismissMicPermissionError: () -> Unit,
-    onRequestMicrophoneAndRun: (() -> Unit) -> Unit
+    onRequestMicrophoneAndRun: (() -> Unit) -> Unit,
+    securityConfig: AppSecurityConfig,
+    deviceSecurityStatus: DeviceSecurityStatus,
+    onRequestCreatePin: () -> Unit,
+    onRequestChangePin: () -> Unit,
+    onRequestRemovePin: () -> Unit,
+    onToggleBiometric: (Boolean) -> Unit,
+    onOpenPhoneSecurity: () -> Unit,
+    onSelectLockTimeout: (LockTimeoutOption) -> Unit,
+    onLockNow: () -> Unit,
+    onOpenAppGuide: () -> Unit
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
 
     val viewModel: MicMintViewModel = viewModel(
-        key = currentUserId,
         factory = viewModelFactory {
             initializer {
                 val app = checkNotNull(this[APPLICATION_KEY])
@@ -353,9 +560,6 @@ private fun AuthenticatedMicMintApp(
                 MicMintViewModel(
                     repository = repo,
                     aiService = ai,
-                    currentUserId = currentUserId,
-                    displayName = displayName,
-                    email = email,
                     appContext = app
                 )
             }
@@ -386,6 +590,17 @@ private fun AuthenticatedMicMintApp(
         if (openQuoteFlag) {
             viewModel.openQuoteModal()
             onQuoteHandled()
+        }
+    }
+
+    LaunchedEffect(openSettingsTabRequest) {
+        if (openSettingsTabRequest) {
+            navController.navigate(MicMintRoute.SETTINGS.route) {
+                popUpTo(MicMintRoute.HOME.route) { saveState = true }
+                launchSingleTop = true
+                restoreState = true
+            }
+            onOpenSettingsTabHandled()
         }
     }
 
@@ -577,26 +792,34 @@ private fun AuthenticatedMicMintApp(
                                     composable(MicMintRoute.SHARED.route) {
                                         SharedWalletsScreen(
                                             ui = ui,
-                                            currentUserId = currentUserId,
                                             onSelectWallet = { viewModel.selectSharedWallet(it) },
-                                            onCreateWallet = { name, cur, budget ->
-                                                viewModel.createSharedWallet(name, cur, budget)
+                                            onCreateWallet = { name, cur, budget, members ->
+                                                viewModel.createSharedWallet(name, cur, budget, members)
                                             },
-                                            onJoinWallet = { code -> viewModel.joinSharedWallet(code) },
-                                            onLogSharedExpense = { w, m, amt, cat, split, note ->
-                                                viewModel.logSharedExpense(w, m, amt, cat, split, note)
+                                            onLogSharedExpense = { w, paidBy, m, amt, cat, split, note ->
+                                                viewModel.logSharedExpense(w, paidBy, m, amt, cat, split, note)
                                             },
-                                            onToggleSettled = { wId, exp ->
-                                                viewModel.toggleSharedSettled(wId, exp)
+                                            onToggleSettled = { exp ->
+                                                viewModel.toggleSharedSettled(exp)
                                             },
-                                            onDeleteSharedExpense = { wId, expId ->
-                                                viewModel.deleteSharedExpense(wId, expId)
+                                            onDeleteSharedExpense = { expId ->
+                                                viewModel.deleteSharedExpense(expId)
                                             }
                                         )
                                     }
                                     composable(MicMintRoute.SETTINGS.route) {
                                         SettingsScreen(
                                             ui = ui,
+                                            securityConfig = securityConfig,
+                                            deviceSecurityStatus = deviceSecurityStatus,
+                                            onRequestCreatePin = onRequestCreatePin,
+                                            onRequestChangePin = onRequestChangePin,
+                                            onRequestRemovePin = onRequestRemovePin,
+                                            onToggleBiometric = onToggleBiometric,
+                                            onOpenPhoneSecurity = onOpenPhoneSecurity,
+                                            onSelectLockTimeout = onSelectLockTimeout,
+                                            onLockNow = onLockNow,
+                                            onOpenAppGuide = onOpenAppGuide,
                                             onUpdateSettings = { cur, lang, grp, whisper, quoteNotif, budgetAlert ->
                                                 viewModel.updateSettings(cur, lang, grp, whisper, quoteNotif, budgetAlert)
                                             },
@@ -605,9 +828,6 @@ private fun AuthenticatedMicMintApp(
                                             onBuildJsonExport = { viewModel.buildJsonExport() },
                                             onSendQuoteNotificationNow = {
                                                 QuoteNotificationManager.showDailyQuoteNotification(context)
-                                            },
-                                            onSignOut = {
-                                                signOutUser(credentialManager, scope)
                                             }
                                         )
                                     }

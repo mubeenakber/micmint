@@ -32,7 +32,6 @@ import com.example.notifications.QuoteNotificationManager
 import com.example.parser.FastEntryPlan
 import com.example.parser.FastEntryResolver
 import com.example.parser.LocalLexiconParser
-import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -128,9 +127,6 @@ data class MicMintDashboardUi(
 class MicMintViewModel(
     private val repository: MicMintRepository,
     private val aiService: MicMintAiService,
-    private val currentUserId: String,
-    private val displayName: String,
-    private val email: String?,
     private val appContext: Context
 ) : ViewModel() {
 
@@ -182,25 +178,25 @@ class MicMintViewModel(
             initialValue = true
         )
 
-    private val profileFlow = repository.observeUserProfile(currentUserId)
+    private val profileFlow = repository.observeUserProfile()
         .map<UserProfile?, DataState<UserProfile?>> { DataState.Success(it) }
-        .catch { emit(DataState.Error(unwrapFirestoreMessage(it, "Failed to load profile"))) }
+        .catch { emit(DataState.Error(unwrapErrorMessage(it, "Failed to load profile"))) }
 
-    private val expensesFlow = repository.observeExpenses(currentUserId)
+    private val expensesFlow = repository.observeExpenses()
         .map<List<Expense>, DataState<List<Expense>>> { DataState.Success(it) }
-        .catch { emit(DataState.Error(unwrapFirestoreMessage(it, "Failed to load expenses"))) }
+        .catch { emit(DataState.Error(unwrapErrorMessage(it, "Failed to load expenses"))) }
 
-    private val budgetsFlow = repository.observeBudgets(currentUserId)
+    private val budgetsFlow = repository.observeBudgets()
         .map<List<CategoryBudget>, DataState<List<CategoryBudget>>> { DataState.Success(it) }
-        .catch { emit(DataState.Error(unwrapFirestoreMessage(it, "Failed to load budgets"))) }
+        .catch { emit(DataState.Error(unwrapErrorMessage(it, "Failed to load budgets"))) }
 
-    private val rulesFlow = repository.observeMerchantRules(currentUserId)
+    private val rulesFlow = repository.observeMerchantRules()
         .map<List<MerchantRule>, DataState<List<MerchantRule>>> { DataState.Success(it) }
-        .catch { emit(DataState.Error(unwrapFirestoreMessage(it, "Failed to load merchant rules"))) }
+        .catch { emit(DataState.Error(unwrapErrorMessage(it, "Failed to load merchant rules"))) }
 
-    private val walletsFlow = repository.observeSharedWallets(currentUserId)
+    private val walletsFlow = repository.observeSharedWallets()
         .map<List<SharedWallet>, DataState<List<SharedWallet>>> { DataState.Success(it) }
-        .catch { emit(DataState.Error(unwrapFirestoreMessage(it, "Failed to load shared wallets"))) }
+        .catch { emit(DataState.Error(unwrapErrorMessage(it, "Failed to load shared ledgers"))) }
 
     private val sharedExpensesFlow = combine(_selectedWalletId, walletsFlow) { selectedId, walletsState ->
         val wallets = (walletsState as? DataState.Success)?.data.orEmpty()
@@ -210,9 +206,9 @@ class MicMintViewModel(
         if (walletId == null) {
             flowOf(DataState.Success(emptyList()))
         } else {
-            repository.observeSharedExpenses(walletId, currentUserId)
+            repository.observeSharedExpenses(walletId)
                 .map<List<SharedExpense>, DataState<List<SharedExpense>>> { DataState.Success(it) }
-                .catch { emit(DataState.Error(unwrapFirestoreMessage(it, "Failed to load shared expenses"))) }
+                .catch { emit(DataState.Error(unwrapErrorMessage(it, "Failed to load shared expenses"))) }
         }
     }
 
@@ -250,11 +246,7 @@ class MicMintViewModel(
         } else if (profState is DataState.Loading || expState is DataState.Loading) {
             DataState.Loading
         } else {
-            val profile = (profState as? DataState.Success)?.data ?: UserProfile(
-                userId = currentUserId,
-                displayName = displayName,
-                email = email
-            )
+            val profile = (profState as? DataState.Success)?.data ?: UserProfile()
             val expenses = (expState as? DataState.Success)?.data.orEmpty()
             val budgets = (budState as? DataState.Success)?.data.orEmpty()
             val rules = (ruleState as? DataState.Success)?.data.orEmpty()
@@ -283,7 +275,7 @@ class MicMintViewModel(
 
     init {
         viewModelScope.launch {
-            repository.ensureUserProfile(currentUserId, displayName, email)
+            repository.ensureUserProfile()
         }
     }
 
@@ -585,7 +577,6 @@ class MicMintViewModel(
                 val fx = SupportedCurrency.fxRate(draft.currency, baseCurrency)
                 val baseMinor = SupportedCurrency.convertMinor(draft.amountMinor, draft.currency, baseCurrency)
                 val res = repository.updateExpense(
-                    userId = currentUserId,
                     expenseId = existing.id,
                     amountMinor = draft.amountMinor,
                     currency = draft.currency.code,
@@ -679,7 +670,6 @@ class MicMintViewModel(
                     val fx = SupportedCurrency.fxRate(candidate.draft.currency, baseCurrency)
                     val baseMinor = SupportedCurrency.convertMinor(candidate.draft.amountMinor, candidate.draft.currency, baseCurrency)
                     val res = repository.updateExpense(
-                        userId = currentUserId,
                         expenseId = existing.id,
                         amountMinor = candidate.draft.amountMinor,
                         currency = candidate.draft.currency.code,
@@ -739,7 +729,7 @@ class MicMintViewModel(
         _visualReceipt.value = null
         viewModelScope.launch {
             receipt.savedExpenseIds.forEach { id ->
-                repository.deleteExpense(currentUserId, id)
+                repository.deleteExpense(id)
             }
             _statusMessage.value = "Undid ${receipt.count} entry(s)"
         }
@@ -770,7 +760,6 @@ class MicMintViewModel(
             _isBusy.value = true
             try {
                 val res = repository.updateExpense(
-                    userId = currentUserId,
                     expenseId = expense.id,
                     amountMinor = amountMinor,
                     currency = currency.code,
@@ -786,7 +775,6 @@ class MicMintViewModel(
                 if (res.isSuccess) {
                     if (learnMerchantRule && merchant.isNotBlank()) {
                         repository.upsertMerchantRule(
-                            userId = currentUserId,
                             aliasNormalized = expense.merchant.lowercase(Locale.ROOT),
                             canonicalMerchant = merchant,
                             category = category
@@ -808,7 +796,7 @@ class MicMintViewModel(
 
     fun deleteExpense(expenseId: String) {
         viewModelScope.launch {
-            val res = repository.deleteExpense(currentUserId, expenseId)
+            val res = repository.deleteExpense(expenseId)
             _statusMessage.value = if (res.isSuccess) "Expense deleted" else "Delete failed"
         }
     }
@@ -828,7 +816,6 @@ class MicMintViewModel(
         val limitMinor = (major * 100.0).toLong()
         viewModelScope.launch {
             val res = repository.upsertBudget(
-                userId = currentUserId,
                 existingBudgetId = existingBudgetId,
                 category = category,
                 limitBaseMinor = limitMinor,
@@ -837,7 +824,7 @@ class MicMintViewModel(
             )
             if (res.isSuccess) {
                 val goals = (ui.profile.completedGoals + "set_budget").distinct()
-                repository.updateStreakAndGoals(currentUserId, ui.profile.streakDays, ui.profile.lastLoggedDay, goals)
+                repository.updateStreakAndGoals(ui.profile.streakDays, ui.profile.lastLoggedDay, goals)
                 _statusMessage.value = "Saved $category budget"
             } else {
                 _statusMessage.value = res.exceptionOrNull()?.message ?: "Failed to save budget"
@@ -847,51 +834,39 @@ class MicMintViewModel(
 
     fun deleteBudget(budgetId: String) {
         viewModelScope.launch {
-            repository.deleteBudget(currentUserId, budgetId)
+            repository.deleteBudget(budgetId)
         }
     }
 
     fun deleteMerchantRule(ruleId: String) {
         viewModelScope.launch {
-            repository.deleteMerchantRule(currentUserId, ruleId)
+            repository.deleteMerchantRule(ruleId)
         }
     }
 
-    fun createSharedWallet(name: String, currency: SupportedCurrency, monthlyBudgetText: String) {
+    fun createSharedWallet(
+        name: String,
+        currency: SupportedCurrency,
+        monthlyBudgetText: String,
+        membersText: String
+    ) {
         val major = monthlyBudgetText.replace(",", "").toDoubleOrNull() ?: 0.0
         val minor = (major * 100.0).toLong().coerceAtLeast(0L)
+        val members = membersText.split(",").map { it.trim() }.filter { it.isNotEmpty() }
         viewModelScope.launch {
             _isBusy.value = true
             try {
                 val res = repository.createSharedWallet(
-                    userId = currentUserId,
-                    ownerLabel = displayName,
                     name = name,
                     currency = currency.code,
-                    monthlyBudgetMinor = minor
+                    monthlyBudgetMinor = minor,
+                    memberLabels = members
                 )
                 res.onSuccess { wallet ->
                     _selectedWalletId.value = wallet.id
-                    _statusMessage.value = "Created '${wallet.name}' • Invite code: ${wallet.inviteCode}"
+                    _statusMessage.value = "Created '${wallet.name}' ledger"
                 }.onFailure { err ->
-                    _statusMessage.value = err.message ?: "Failed to create shared wallet"
-                }
-            } finally {
-                _isBusy.value = false
-            }
-        }
-    }
-
-    fun joinSharedWallet(inviteCode: String) {
-        viewModelScope.launch {
-            _isBusy.value = true
-            try {
-                val res = repository.joinSharedWalletByCode(currentUserId, displayName, inviteCode)
-                res.onSuccess { wallet ->
-                    _selectedWalletId.value = wallet.id
-                    _statusMessage.value = "Joined '${wallet.name}'!"
-                }.onFailure { err ->
-                    _statusMessage.value = err.message ?: "Could not join wallet"
+                    _statusMessage.value = err.message ?: "Failed to create household ledger"
                 }
             } finally {
                 _isBusy.value = false
@@ -901,6 +876,7 @@ class MicMintViewModel(
 
     fun logSharedExpense(
         wallet: SharedWallet,
+        paidByLabel: String,
         merchant: String,
         amountMajorText: String,
         category: String,
@@ -916,9 +892,8 @@ class MicMintViewModel(
             _isBusy.value = true
             try {
                 val res = repository.addSharedExpense(
-                    wallet = wallet,
-                    paidByUid = currentUserId,
-                    paidByLabel = displayName,
+                    walletId = wallet.id,
+                    paidByLabel = paidByLabel,
                     amountMinor = (major * 100.0).toLong(),
                     currency = wallet.currency,
                     merchant = merchant,
@@ -933,15 +908,15 @@ class MicMintViewModel(
         }
     }
 
-    fun toggleSharedSettled(walletId: String, expense: SharedExpense) {
+    fun toggleSharedSettled(expense: SharedExpense) {
         viewModelScope.launch {
-            repository.toggleSharedExpenseSettled(walletId, expense.id, !expense.settled)
+            repository.toggleSharedExpenseSettled(expense.id, !expense.settled)
         }
     }
 
-    fun deleteSharedExpense(walletId: String, expenseId: String) {
+    fun deleteSharedExpense(expenseId: String) {
         viewModelScope.launch {
-            repository.deleteSharedExpense(walletId, expenseId)
+            repository.deleteSharedExpense(expenseId)
         }
     }
 
@@ -955,7 +930,6 @@ class MicMintViewModel(
     ) {
         viewModelScope.launch {
             val res = repository.updateUserSettings(
-                userId = currentUserId,
                 defaultCurrency = currency.code,
                 language = language.code,
                 numberGrouping = grouping.code,
@@ -975,7 +949,6 @@ class MicMintViewModel(
         if ("weekly_review" !in ui.profile.completedGoals) {
             viewModelScope.launch {
                 repository.updateStreakAndGoals(
-                    userId = currentUserId,
                     streakDays = ui.profile.streakDays,
                     lastLoggedDay = ui.profile.lastLoggedDay,
                     completedGoals = (ui.profile.completedGoals + "weekly_review").distinct()
@@ -1047,7 +1020,6 @@ class MicMintViewModel(
             val fx = SupportedCurrency.fxRate(draft.currency, baseCurrency)
             val baseMinor = SupportedCurrency.convertMinor(draft.amountMinor, draft.currency, baseCurrency)
             val expense = Expense(
-                userId = currentUserId,
                 amountMinor = draft.amountMinor,
                 currency = draft.currency.code,
                 fxRateToBase = fx,
@@ -1062,7 +1034,7 @@ class MicMintViewModel(
                 recurring = false,
                 splitSummary = draft.splitSummary
             )
-            val res = repository.addExpense(currentUserId, expense)
+            val res = repository.addExpense(expense)
             res.onSuccess { newId ->
                 savedIds.add(newId)
                 savedList.add(expense.copy(id = newId))
@@ -1137,7 +1109,6 @@ class MicMintViewModel(
         if (totalCount >= 5) newGoals.add("log_5")
         if (ui.budgets.isNotEmpty()) newGoals.add("set_budget")
         repository.updateStreakAndGoals(
-            userId = currentUserId,
             streakDays = newStreak,
             lastLoggedDay = todayStr,
             completedGoals = newGoals.toList()
@@ -1232,12 +1203,9 @@ class MicMintViewModel(
         )
     }
 
-    private fun unwrapFirestoreMessage(error: Throwable, fallback: String): String {
-        val firestoreError = generateSequence(error) { it.cause }
-            .filterIsInstance<FirebaseFirestoreException>()
-            .firstOrNull()
-        if (firestoreError == null && error is CancellationException) throw error
-        return firestoreError?.localizedMessage ?: error.localizedMessage ?: fallback
+    private fun unwrapErrorMessage(error: Throwable, fallback: String): String {
+        if (error is CancellationException) throw error
+        return error.localizedMessage ?: fallback
     }
 
     private fun scaleBitmap(bitmap: Bitmap, maxDim: Int): Bitmap {

@@ -19,12 +19,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.NotificationsActive
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
@@ -44,11 +41,24 @@ import com.example.model.AppLanguage
 import com.example.model.NumberGrouping
 import com.example.model.SupportedCurrency
 import com.example.notifications.QuoteNotificationManager
+import com.example.security.AppSecurityConfig
+import com.example.security.DeviceSecurityStatus
+import com.example.security.LockTimeoutOption
 import com.example.ui.MicMintDashboardUi
 
 @Composable
 fun SettingsScreen(
     ui: MicMintDashboardUi,
+    securityConfig: AppSecurityConfig,
+    deviceSecurityStatus: DeviceSecurityStatus,
+    onRequestCreatePin: () -> Unit,
+    onRequestChangePin: () -> Unit,
+    onRequestRemovePin: () -> Unit,
+    onToggleBiometric: (Boolean) -> Unit,
+    onOpenPhoneSecurity: () -> Unit,
+    onSelectLockTimeout: (LockTimeoutOption) -> Unit,
+    onLockNow: () -> Unit,
+    onOpenAppGuide: () -> Unit,
     onUpdateSettings: (
         currency: SupportedCurrency,
         language: AppLanguage,
@@ -60,8 +70,7 @@ fun SettingsScreen(
     onDeleteMerchantRule: (String) -> Unit,
     onBuildCsvExport: () -> String,
     onBuildJsonExport: () -> String,
-    onSendQuoteNotificationNow: () -> Unit,
-    onSignOut: () -> Unit
+    onSendQuoteNotificationNow: () -> Unit
 ) {
     val context = LocalContext.current
     val curCurrency = SupportedCurrency.fromCode(ui.profile.defaultCurrency)
@@ -91,9 +100,9 @@ fun SettingsScreen(
                     modifier = Modifier.padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text("Account & Locale", style = MaterialTheme.typography.titleLarge)
+                    Text("Profile & Locale", style = MaterialTheme.typography.titleLarge)
                     Text(
-                        text = "${ui.profile.displayName} • ${ui.profile.email ?: "Signed in with Google"}",
+                        text = "${ui.profile.displayName} • Stored privately on-device",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -156,6 +165,24 @@ fun SettingsScreen(
                     }
                 }
             }
+        }
+
+        item {
+            SecurityAndLockSettingsCard(
+                config = securityConfig,
+                deviceStatus = deviceSecurityStatus,
+                onRequestCreatePin = onRequestCreatePin,
+                onRequestChangePin = onRequestChangePin,
+                onRequestRemovePin = onRequestRemovePin,
+                onToggleBiometric = onToggleBiometric,
+                onOpenPhoneSecurity = onOpenPhoneSecurity,
+                onSelectLockTimeout = onSelectLockTimeout,
+                onLockNow = onLockNow
+            )
+        }
+
+        item {
+            AppGuideCard(onOpenGuide = onOpenAppGuide)
         }
 
         item {
@@ -335,21 +362,6 @@ fun SettingsScreen(
                             Spacer(Modifier.width(6.dp))
                             Text("Export JSON")
                         }
-                    }
-
-                    Button(
-                        onClick = onSignOut,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.errorContainer,
-                            contentColor = MaterialTheme.colorScheme.onErrorContainer
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("sign_out_button")
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Sign Out")
                     }
                 }
             }
