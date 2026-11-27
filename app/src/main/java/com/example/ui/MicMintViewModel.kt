@@ -371,6 +371,31 @@ class MicMintViewModel(
         }
     }
 
+    fun startDeviceSpeechRecording(
+        onStartExternalSpeech: (AppLanguage) -> Boolean,
+        onStopExternalSpeech: () -> Unit,
+        onCancelExternalSpeech: () -> Unit
+    ) {
+        if (isStartingRecording ||
+            _voiceState.value is VoiceCaptureState.Recording ||
+            _voiceState.value is VoiceCaptureState.Processing
+        ) {
+            return
+        }
+        externalSpeechStopHandler = onStopExternalSpeech
+        externalSpeechCancelHandler = onCancelExternalSpeech
+
+        val ui = (dashboardState.value as? DataState.Success)?.data
+        val language = AppLanguage.fromCode(ui?.profile?.language)
+        if (onStartExternalSpeech(language)) {
+            beginExternalSpeechTicker()
+        } else {
+            _voiceState.value = VoiceCaptureState.Error(
+                "Device speech recognition is not available on this phone. Use Whisper text below anytime."
+            )
+        }
+    }
+
     private suspend fun beginRecorderSession(
         language: AppLanguage,
         onStartExternalSpeech: ((AppLanguage) -> Boolean)?

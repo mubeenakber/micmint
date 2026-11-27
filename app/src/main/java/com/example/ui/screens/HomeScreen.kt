@@ -126,6 +126,7 @@ fun HomeScreen(
     visualReceipt: VisualReceiptFeedback?,
     onConsumePrefilledTranscript: () -> Unit,
     onStartVoiceRecording: () -> Unit,
+    onStartDeviceSpeech: (() -> Unit)? = null,
     onStopVoiceRecording: () -> Unit,
     onCancelVoiceRecording: () -> Unit,
     onDismissVoiceError: () -> Unit,
@@ -582,28 +583,55 @@ fun HomeScreen(
 
                     val activeVoiceError = (voiceState as? VoiceCaptureState.Error)?.message ?: micPermissionError
                     if (activeVoiceError != null) {
+                        val showDeviceSpeechFallback = onStartDeviceSpeech != null && (
+                            activeVoiceError.contains("App Check", ignoreCase = true) ||
+                                activeVoiceError.contains("Firebase AI", ignoreCase = true) ||
+                                activeVoiceError.contains("timed out", ignoreCase = true) ||
+                                activeVoiceError.contains("403")
+                            )
                         Surface(
                             color = MaterialTheme.colorScheme.errorContainer,
                             shape = MaterialTheme.shapes.small,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Row(
+                            Column(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Text(
-                                    text = activeVoiceError,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onErrorContainer,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                IconButton(onClick = onDismissVoiceError) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Close,
-                                        contentDescription = "Dismiss error",
-                                        tint = MaterialTheme.colorScheme.onErrorContainer
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = activeVoiceError,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.weight(1f)
                                     )
+                                    IconButton(onClick = onDismissVoiceError) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Close,
+                                            contentDescription = "Dismiss error",
+                                            tint = MaterialTheme.colorScheme.onErrorContainer
+                                        )
+                                    }
+                                }
+                                if (showDeviceSpeechFallback) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            onDismissVoiceError()
+                                            onStartDeviceSpeech?.invoke()
+                                        },
+                                        modifier = Modifier.testTag("use_device_speech_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Mic,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Use Device Speech Instead")
+                                    }
                                 }
                             }
                         }

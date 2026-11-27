@@ -834,6 +834,54 @@ private fun MicMintApp(
                                                     )
                                                 }
                                             },
+                                            onStartDeviceSpeech = if (speechRecognizerController.isAvailable()) {
+                                                {
+                                                    onRequestMicrophoneAndRun {
+                                                        if (!speechRecognizerController.hasAudioPermission()) {
+                                                            return@onRequestMicrophoneAndRun
+                                                        }
+                                                        viewModel.startDeviceSpeechRecording(
+                                                            onStartExternalSpeech = { lang ->
+                                                                if (!speechRecognizerController.hasAudioPermission() ||
+                                                                    !speechRecognizerController.isAvailable()
+                                                                ) {
+                                                                    false
+                                                                } else {
+                                                                    speechRecognizerController.startListening(
+                                                                        language = lang,
+                                                                        callbacks = object : SpeechRecognizerCallbacks {
+                                                                            override fun onReady() = Unit
+
+                                                                            override fun onAmplitude(normalizedAmplitude: Float) {
+                                                                                viewModel.onExternalSpeechAmplitude(normalizedAmplitude)
+                                                                            }
+
+                                                                            override fun onPartialTranscript(partialText: String) = Unit
+
+                                                                            override fun onFinalTranscript(transcript: String) {
+                                                                                viewModel.onExternalSpeechResult(transcript)
+                                                                            }
+
+                                                                            override fun onError(message: String) {
+                                                                                viewModel.onExternalSpeechError(message)
+                                                                            }
+                                                                        }
+                                                                    )
+                                                                    true
+                                                                }
+                                                            },
+                                                            onStopExternalSpeech = {
+                                                                speechRecognizerController.stopListening()
+                                                            },
+                                                            onCancelExternalSpeech = {
+                                                                speechRecognizerController.cancel()
+                                                            }
+                                                        )
+                                                    }
+                                                }
+                                            } else {
+                                                null
+                                            },
                                             onStopVoiceRecording = { viewModel.stopVoiceRecordingAndParse() },
                                             onCancelVoiceRecording = { viewModel.cancelVoiceRecording() },
                                             onDismissVoiceError = {
