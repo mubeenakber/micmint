@@ -1,5 +1,7 @@
 package com.example
 
+import android.speech.SpeechRecognizer
+import com.example.audio.SpeechRecognizerController
 import com.example.audio.VoiceRecorderManager
 import com.example.model.SupportedCurrency
 import com.example.parser.LocalLexiconParser
@@ -40,5 +42,20 @@ class VoiceAiParsingTest {
         assertEquals("WAVE", String(wav, 8, 4, Charsets.US_ASCII))
         assertEquals("fmt ", String(wav, 12, 4, Charsets.US_ASCII))
         assertEquals("data", String(wav, 36, 4, Charsets.US_ASCII))
+    }
+
+    @Test
+    fun normalizesSpeechRmsAndMapsErrorsSafely() {
+        assertEquals(0.1f, SpeechRecognizerController.normalizeRmsDb(Float.NaN), 0.001f)
+        assertEquals(0.08f, SpeechRecognizerController.normalizeRmsDb(-10f), 0.001f)
+        assertEquals(1.0f, SpeechRecognizerController.normalizeRmsDb(15f), 0.001f)
+        assertTrue(
+            SpeechRecognizerController.mapErrorMessage(SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS)
+                .contains("permission", ignoreCase = true)
+        )
+        assertTrue(
+            SpeechRecognizerController.mapErrorMessage(SpeechRecognizer.ERROR_AUDIO)
+                .contains("Microphone", ignoreCase = true)
+        )
     }
 }

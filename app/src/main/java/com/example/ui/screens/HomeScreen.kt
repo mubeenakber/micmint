@@ -104,6 +104,7 @@ import com.example.model.SupportedCurrency
 import com.example.ui.MicMintDashboardUi
 import com.example.ui.VisualReceiptFeedback
 import com.example.ui.VoiceCaptureState
+import com.example.ui.components.DailySpendBarChartCard
 import com.example.ui.theme.AmberBright
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.EmeraldDeep
@@ -449,11 +450,12 @@ fun HomeScreen(
                                                 .height(44.dp)
                                         ) {
                                             val bars = voiceState.amplitudeHistory
-                                            if (bars.isNotEmpty()) {
+                                            if (bars.isNotEmpty() && size.width > 0f && size.height > 0f) {
                                                 val slotWidth = size.width / bars.size
                                                 val barWidth = (slotWidth * 0.58f).coerceAtLeast(4f)
+                                                val minBarHeight = 6f.coerceAtMost(size.height)
                                                 bars.forEachIndexed { idx, amp ->
-                                                    val barHeight = (size.height * amp).coerceIn(6f, size.height)
+                                                    val barHeight = (size.height * amp).coerceIn(minBarHeight, size.height)
                                                     val left = idx * slotWidth + (slotWidth - barWidth) / 2f
                                                     val top = (size.height - barHeight) / 2f
                                                     drawRoundRect(
@@ -871,6 +873,15 @@ fun HomeScreen(
                     }
                 }
             }
+        }
+
+        // 5b. Daily Spending Bar Chart (7D / 30D)
+        item {
+            DailySpendBarChartCard(
+                expenses = ui.expenses,
+                baseCurrency = baseCurrency,
+                grouping = grouping
+            )
         }
 
         // 6. Recent Expenses Section Header

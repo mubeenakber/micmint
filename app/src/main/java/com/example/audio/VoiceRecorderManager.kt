@@ -1,10 +1,16 @@
 package com.example.audio
 
+import android.Manifest
 import android.annotation.SuppressLint
+import android.content.Context
+import android.content.pm.PackageManager
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.util.Log
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -30,9 +36,16 @@ data class RecordedAudio(
     val durationMs: Long
 )
 
-class VoiceRecorderManager {
+class VoiceRecorderManager(
+    private val appContext: Context
+) {
 
-    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val exceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        Log.e(TAG, "Audio recorder coroutine error", throwable)
+        recordingActive.set(false)
+    }
+
+    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob() + exceptionHandler)
     private val recordingActive = AtomicBoolean(false)
 
     private var audioRecord: AudioRecord? = null
@@ -49,12 +62,26 @@ class VoiceRecorderManager {
     val isRecording: Boolean
         get() = recordingActive.get()
 
+    fun hasAudioPermission(): Boolean =
+        ContextCompat.checkSelfPermission(
+            appContext,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+
     @SuppressLint("MissingPermission")
-    fun startRecording(): Result<Unit> {
-        cancelRecordingSync(asyncRelease = false)
-        return try {
+    suspend fun startRecording(): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!hasAudioPermission()) {
+            return@withContext Result.failure(
+                SecurityException("Microphone permission is required before recording audio.")
+            )
+        }
+
+        // Wait cleanly for any previous session's AudioRecord.release() before opening a new one
+        awaitStopPreviousSession()
+
+        return@withContext try {
             val (record, sampleRate, bufferBytes) = createAudioRecord()
-                ?: return Result.failure(
+                ?: return@withContext Result.failure(
                     IllegalStateException("Microphone hardware is unavailable on this device.")
                 )
 
@@ -68,48 +95,67 @@ class VoiceRecorderManager {
             recordingActive.set(true)
 
             record.startRecording()
+            if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                recordingActive.set(false)
+                audioRecord = null
+                releaseRecordSafely(record)
+                return@withContext Result.failure(
+                    IllegalStateException("Microphone could not start recording. Check if another app is using it.")
+                )
+            }
 
             val maxPcmBytes = sampleRate * 2 * MAX_RECORDING_SECONDS
             captureJob = scope.launch {
                 val readBuffer = ShortArray((bufferBytes / 2).coerceAtLeast(512))
                 val byteChunk = ByteArray(readBuffer.size * 2)
 
-                while (isActive && recordingActive.get()) {
-                    val readCount = record.read(readBuffer, 0, readBuffer.size)
-                    if (readCount > 0) {
-                        var sumSquares = 0.0
-                        for (i in 0 until readCount) {
-                            val sample = readBuffer[i]
-                            sumSquares += sample.toDouble() * sample.toDouble()
-                            val byteIdx = i * 2
-                            byteChunk[byteIdx] = (sample.toInt() and 0xFF).toByte()
-                            byteChunk[byteIdx + 1] = ((sample.toInt() shr 8) and 0xFF).toByte()
-                        }
-                        val rms = sqrt(sumSquares / readCount).toFloat()
-                        latestAmplitude = (rms / 6_000f).coerceIn(0.06f, 1f)
-
-                        synchronized(streamLock) {
-                            if (pcmStream.size() < maxPcmBytes) {
-                                val remaining = maxPcmBytes - pcmStream.size()
-                                val toWrite = (readCount * 2).coerceAtMost(remaining)
-                                pcmStream.write(byteChunk, 0, toWrite)
+                try {
+                    while (isActive && recordingActive.get()) {
+                        val readCount = record.read(readBuffer, 0, readBuffer.size)
+                        if (readCount > 0) {
+                            var sumSquares = 0.0
+                            for (i in 0 until readCount) {
+                                val sample = readBuffer[i]
+                                sumSquares += sample.toDouble() * sample.toDouble()
+                                val byteIdx = i * 2
+                                byteChunk[byteIdx] = (sample.toInt() and 0xFF).toByte()
+                                byteChunk[byteIdx + 1] = ((sample.toInt() shr 8) and 0xFF).toByte()
                             }
+                            val rms = sqrt(sumSquares / readCount).toFloat()
+                            latestAmplitude = (rms / 6_000f).coerceIn(0.06f, 1f)
+
+                            synchronized(streamLock) {
+                                if (pcmStream.size() < maxPcmBytes) {
+                                    val remaining = maxPcmBytes - pcmStream.size()
+                                    val toWrite = (readCount * 2).coerceAtMost(remaining)
+                                    if (toWrite > 0) {
+                                        pcmStream.write(byteChunk, 0, toWrite)
+                                    }
+                                }
+                            }
+                        } else if (readCount < 0) {
+                            Log.w(TAG, "AudioRecord read returned code $readCount")
+                            break
                         }
-                    } else if (readCount < 0) {
-                        Log.w(TAG, "AudioRecord read returned code $readCount")
-                        break
                     }
+                } catch (_: CancellationException) {
+                    // Expected on cancel
+                } catch (t: Throwable) {
+                    Log.e(TAG, "AudioRecord read loop failed", t)
+                    recordingActive.set(false)
+                } finally {
+                    releaseRecordSafely(record)
                 }
             }
 
             Result.success(Unit)
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to start AudioRecord", e)
+        } catch (t: Throwable) {
+            Log.e(TAG, "Failed to start AudioRecord", t)
             cancelRecording()
             Result.failure(
                 IllegalStateException(
-                    e.localizedMessage ?: "Unable to access microphone for recording.",
-                    e
+                    t.localizedMessage ?: "Unable to access microphone for recording.",
+                    t
                 )
             )
         }
@@ -135,9 +181,17 @@ class VoiceRecorderManager {
         }
 
         try {
-            withTimeoutOrNull(1_000L) { activeJob?.join() }
-            activeJob?.cancel()
-            releaseRecordSafely(activeRecord)
+            // Unblock AudioRecord.read() safely; captureJob's finally block handles release()
+            runCatching {
+                if (activeRecord.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                    activeRecord.stop()
+                }
+            }
+            withTimeoutOrNull(1_200L) { activeJob?.join() }
+            if (activeJob?.isActive == true) {
+                activeJob.cancel()
+                withTimeoutOrNull(300L) { activeJob.join() }
+            }
 
             val pcmBytes = synchronized(streamLock) {
                 val copy = pcmStream.toByteArray()
@@ -160,17 +214,17 @@ class VoiceRecorderManager {
                     durationMs = durationMs
                 )
             )
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to finalize audio recording", e)
-            Result.failure(e)
+        } catch (t: Throwable) {
+            Log.e(TAG, "Failed to finalize audio recording", t)
+            Result.failure(Exception(t.localizedMessage ?: "Failed to finalize audio recording.", t))
         }
     }
 
     fun cancelRecording() {
-        cancelRecordingSync(asyncRelease = true)
+        stopPreviousSessionAsync()
     }
 
-    private fun cancelRecordingSync(asyncRelease: Boolean) {
+    private suspend fun awaitStopPreviousSession() {
         recordingActive.set(false)
         val activeJob = captureJob
         val activeRecord = audioRecord
@@ -178,16 +232,51 @@ class VoiceRecorderManager {
         audioRecord = null
         latestAmplitude = 0.08f
 
-        activeJob?.cancel()
         synchronized(streamLock) {
             pcmStream.reset()
         }
 
-        if (activeRecord != null) {
-            if (asyncRelease) {
-                scope.launch { releaseRecordSafely(activeRecord) }
-            } else {
+        if (activeRecord != null || activeJob != null) {
+            runCatching {
+                if (activeRecord?.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                    activeRecord.stop()
+                }
+            }
+            withTimeoutOrNull(800L) { activeJob?.join() }
+            if (activeJob?.isActive == true) {
+                activeJob.cancel()
+                withTimeoutOrNull(300L) { activeJob.join() }
+            } else if (activeJob == null && activeRecord != null) {
                 releaseRecordSafely(activeRecord)
+            }
+        }
+    }
+
+    private fun stopPreviousSessionAsync() {
+        recordingActive.set(false)
+        val activeJob = captureJob
+        val activeRecord = audioRecord
+        captureJob = null
+        audioRecord = null
+        latestAmplitude = 0.08f
+
+        synchronized(streamLock) {
+            pcmStream.reset()
+        }
+
+        if (activeRecord != null || activeJob != null) {
+            scope.launch {
+                runCatching {
+                    if (activeRecord?.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                        activeRecord.stop()
+                    }
+                }
+                withTimeoutOrNull(600L) { activeJob?.join() }
+                if (activeJob?.isActive == true) {
+                    activeJob.cancel()
+                } else if (activeJob == null && activeRecord != null) {
+                    releaseRecordSafely(activeRecord)
+                }
             }
         }
     }
@@ -199,33 +288,41 @@ class VoiceRecorderManager {
             }
         }.onFailure { Log.w(TAG, "AudioRecord stop warning: ${it.message}") }
         runCatching { record.release() }
+            .onFailure { Log.w(TAG, "AudioRecord release warning: ${it.message}") }
     }
 
     @SuppressLint("MissingPermission")
     private fun createAudioRecord(): Triple<AudioRecord, Int, Int>? {
+        val sources = listOf(
+            MediaRecorder.AudioSource.MIC,
+            MediaRecorder.AudioSource.VOICE_RECOGNITION
+        )
         val rates = listOf(PREFERRED_SAMPLE_RATE, FALLBACK_SAMPLE_RATE, 8_000)
-        for (rate in rates) {
-            val minBuf = AudioRecord.getMinBufferSize(
-                rate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT
-            )
-            if (minBuf <= 0) continue
-            val bufferBytes = (minBuf * 2).coerceAtLeast(rate / 5 * 2)
-            val candidate = runCatching {
-                AudioRecord(
-                    MediaRecorder.AudioSource.MIC,
+
+        for (source in sources) {
+            for (rate in rates) {
+                val minBuf = AudioRecord.getMinBufferSize(
                     rate,
                     AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                    bufferBytes
+                    AudioFormat.ENCODING_PCM_16BIT
                 )
-            }.getOrNull()
+                if (minBuf <= 0) continue
+                val bufferBytes = (minBuf * 2).coerceAtLeast(rate / 5 * 2)
+                val candidate = runCatching {
+                    AudioRecord(
+                        source,
+                        rate,
+                        AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT,
+                        bufferBytes
+                    )
+                }.getOrNull()
 
-            if (candidate != null && candidate.state == AudioRecord.STATE_INITIALIZED) {
-                return Triple(candidate, rate, bufferBytes)
+                if (candidate != null && candidate.state == AudioRecord.STATE_INITIALIZED) {
+                    return Triple(candidate, rate, bufferBytes)
+                }
+                candidate?.let { runCatching { it.release() } }
             }
-            candidate?.let { runCatching { it.release() } }
         }
         return null
     }

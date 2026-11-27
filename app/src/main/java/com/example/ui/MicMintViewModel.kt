@@ -130,9 +130,14 @@ class MicMintViewModel(
     private val appContext: Context
 ) : ViewModel() {
 
-    private val voiceRecorder = VoiceRecorderManager()
+    private val voiceRecorder = VoiceRecorderManager(appContext)
     private var recordingTickerJob: Job? = null
     private var audioStopJob: Job? = null
+    private var isStartingRecording: Boolean = false
+    private var usingExternalSpeechRecognizer: Boolean = false
+    private var externalSpeechAmplitude: Float = 0.08f
+    private var externalSpeechStopHandler: (() -> Unit)? = null
+    private var externalSpeechCancelHandler: (() -> Unit)? = null
 
     private val _selectedWalletId = MutableStateFlow<String?>(null)
     private val _isBusy = MutableStateFlow(false)
@@ -317,40 +322,81 @@ class MicMintViewModel(
         }
     }
 
-    fun startVoiceRecording() {
-        if (_voiceState.value is VoiceCaptureState.Recording || _voiceState.value is VoiceCaptureState.Processing) {
+    fun startVoiceRecording(
+        onStartExternalSpeech: ((AppLanguage) -> Boolean)? = null,
+        onStopExternalSpeech: (() -> Unit)? = null,
+        onCancelExternalSpeech: (() -> Unit)? = null
+    ) {
+        if (isStartingRecording ||
+            _voiceState.value is VoiceCaptureState.Recording ||
+            _voiceState.value is VoiceCaptureState.Processing
+        ) {
             return
         }
+        externalSpeechStopHandler = onStopExternalSpeech
+        externalSpeechCancelHandler = onCancelExternalSpeech
+
         val ui = (dashboardState.value as? DataState.Success)?.data
+        val language = AppLanguage.fromCode(ui?.profile?.language)
+
         if (ui != null && !ui.isOnline) {
+            if (onStartExternalSpeech != null && onStartExternalSpeech(language)) {
+                beginExternalSpeechTicker()
+                return
+            }
             _voiceState.value = VoiceCaptureState.Error(
                 "Voice AI transcription needs internet. Use Whisper text below for instant offline logging."
             )
             return
         }
 
-        if (audioStopJob?.isActive == true) {
-            viewModelScope.launch {
-                audioStopJob?.join()
-                if (_voiceState.value !is VoiceCaptureState.Recording) {
-                    beginRecorderSession(languageLabel = ui?.profile?.language)
+        isStartingRecording = true
+        viewModelScope.launch {
+            try {
+                if (audioStopJob?.isActive == true) {
+                    audioStopJob?.join()
                 }
+                if (_voiceState.value is VoiceCaptureState.Recording ||
+                    _voiceState.value is VoiceCaptureState.Processing
+                ) {
+                    return@launch
+                }
+                beginRecorderSession(
+                    language = language,
+                    onStartExternalSpeech = onStartExternalSpeech
+                )
+            } finally {
+                isStartingRecording = false
             }
-            return
         }
-
-        beginRecorderSession(languageLabel = ui?.profile?.language)
     }
 
-    private fun beginRecorderSession(languageLabel: String?) {
-        val startRes = voiceRecorder.startRecording()
+    private suspend fun beginRecorderSession(
+        language: AppLanguage,
+        onStartExternalSpeech: ((AppLanguage) -> Boolean)?
+    ) {
+        val startRes = try {
+            voiceRecorder.startRecording()
+        } catch (t: Throwable) {
+            Log.e(TAG, "Unexpected error starting voice recording", t)
+            Result.failure(IllegalStateException(t.localizedMessage ?: "Could not start microphone recording.", t))
+        }
         if (startRes.isFailure) {
+            val err = startRes.exceptionOrNull()
+            if (err !is SecurityException &&
+                onStartExternalSpeech != null &&
+                onStartExternalSpeech(language)
+            ) {
+                beginExternalSpeechTicker()
+                return
+            }
             _voiceState.value = VoiceCaptureState.Error(
-                startRes.exceptionOrNull()?.message ?: "Could not start microphone recording."
+                err?.message ?: "Could not start microphone recording."
             )
             return
         }
 
+        usingExternalSpeechRecognizer = false
         val initialBars = List(24) { 0.1f }
         _voiceState.value = VoiceCaptureState.Recording(elapsedSeconds = 0, amplitudeHistory = initialBars)
 
@@ -374,11 +420,69 @@ class MicMintViewModel(
         }
     }
 
+    private fun beginExternalSpeechTicker() {
+        usingExternalSpeechRecognizer = true
+        externalSpeechAmplitude = 0.1f
+        val initialBars = List(24) { 0.1f }
+        _voiceState.value = VoiceCaptureState.Recording(elapsedSeconds = 0, amplitudeHistory = initialBars)
+
+        recordingTickerJob?.cancel()
+        recordingTickerJob = viewModelScope.launch {
+            val startMs = System.currentTimeMillis()
+            while (isActive && usingExternalSpeechRecognizer) {
+                delay(80L)
+                val elapsedSec = ((System.currentTimeMillis() - startMs) / 1000L).toInt()
+                val amp = externalSpeechAmplitude
+                val currentBars = (_voiceState.value as? VoiceCaptureState.Recording)?.amplitudeHistory ?: initialBars
+                _voiceState.value = VoiceCaptureState.Recording(
+                    elapsedSeconds = elapsedSec,
+                    amplitudeHistory = (currentBars.drop(1) + amp)
+                )
+                if (elapsedSec >= 60) {
+                    stopVoiceRecordingAndParse()
+                    break
+                }
+            }
+        }
+    }
+
+    fun onExternalSpeechAmplitude(normalizedAmplitude: Float) {
+        if (usingExternalSpeechRecognizer) {
+            externalSpeechAmplitude = normalizedAmplitude.coerceIn(0.06f, 1f)
+        }
+    }
+
+    fun onExternalSpeechResult(transcript: String) {
+        recordingTickerJob?.cancel()
+        recordingTickerJob = null
+        usingExternalSpeechRecognizer = false
+        val cleaned = transcript.trim()
+        if (cleaned.isEmpty()) {
+            _voiceState.value = VoiceCaptureState.Error(
+                "No speech detected. Tap the mic and speak clearly."
+            )
+            return
+        }
+        _voiceState.value = VoiceCaptureState.Idle
+        submitVoiceOrTextCapture(cleaned, ExpenseSource.VOICE, preferAi = true)
+    }
+
+    fun onExternalSpeechError(message: String) {
+        recordingTickerJob?.cancel()
+        recordingTickerJob = null
+        usingExternalSpeechRecognizer = false
+        _voiceState.value = VoiceCaptureState.Error(message)
+    }
+
     fun cancelVoiceRecording() {
         recordingTickerJob?.cancel()
         recordingTickerJob = null
+        if (usingExternalSpeechRecognizer) {
+            usingExternalSpeechRecognizer = false
+            externalSpeechCancelHandler?.invoke()
+        }
         voiceRecorder.cancelRecording()
-        if (_voiceState.value is VoiceCaptureState.Recording) {
+        if (_voiceState.value is VoiceCaptureState.Recording || _voiceState.value is VoiceCaptureState.Processing) {
             _voiceState.value = VoiceCaptureState.Idle
         }
     }
@@ -387,6 +491,12 @@ class MicMintViewModel(
         if (_voiceState.value !is VoiceCaptureState.Recording) return
         recordingTickerJob?.cancel()
         recordingTickerJob = null
+
+        if (usingExternalSpeechRecognizer) {
+            _voiceState.value = VoiceCaptureState.Processing
+            externalSpeechStopHandler?.invoke()
+            return
+        }
 
         val ui = (dashboardState.value as? DataState.Success)?.data
         if (ui == null) {
@@ -435,7 +545,15 @@ class MicMintViewModel(
 
                     aiResult.onSuccess { parsed ->
                         val transcript = parsed.transcript.trim()
-                        if (parsed.drafts.isEmpty()) {
+                        val effectiveDrafts = if (parsed.drafts.isNotEmpty()) {
+                            parsed.drafts
+                        } else if (transcript.isNotEmpty()) {
+                            LocalLexiconParser.parse(transcript, baseCurrency, ui.merchantRules)
+                                .filter { it.amountMinor > 0L }
+                        } else {
+                            emptyList()
+                        }
+                        if (effectiveDrafts.isEmpty()) {
                             if (transcript.isNotEmpty()) {
                                 _prefilledTranscript.value = transcript
                                 _voiceState.value = VoiceCaptureState.Error(
@@ -451,7 +569,7 @@ class MicMintViewModel(
 
                         val latestUi = (dashboardState.value as? DataState.Success)?.data ?: ui
                         saveDraftsToFirestore(
-                            drafts = parsed.drafts,
+                            drafts = effectiveDrafts,
                             source = ExpenseSource.VOICE,
                             rawText = transcript.ifEmpty { "Voice note" },
                             ui = latestUi,
@@ -562,57 +680,74 @@ class MicMintViewModel(
                 language = language,
                 learnedRules = learnedRules
             )
-            val refined = aiResult.getOrNull().orEmpty()
-            if (refined.size != savedExpenses.size || refined.isEmpty()) return@launch
+            val refined = aiResult.getOrNull().orEmpty().filter { it.amountMinor > 0L }
+            if (refined.isEmpty()) return@launch
 
-            val currentIds = (dashboardState.value as? DataState.Success)?.data?.expenses
-                ?.map { it.id }?.toSet()
-            val updatedList = mutableListOf<Expense>()
-            savedExpenses.zip(refined).forEach { (existing, draft) ->
-                if (currentIds != null && existing.id !in currentIds &&
-                    _visualReceipt.value?.savedExpenseIds?.contains(existing.id) != true
-                ) {
-                    return@forEach
-                }
-                val fx = SupportedCurrency.fxRate(draft.currency, baseCurrency)
-                val baseMinor = SupportedCurrency.convertMinor(draft.amountMinor, draft.currency, baseCurrency)
-                val res = repository.updateExpense(
-                    expenseId = existing.id,
-                    amountMinor = draft.amountMinor,
-                    currency = draft.currency.code,
-                    fxRateToBase = fx,
-                    amountBaseMinor = baseMinor,
-                    merchant = draft.merchant,
-                    category = draft.category,
-                    note = draft.note,
-                    needsReview = draft.needsReview,
-                    recurring = existing.recurring,
-                    splitSummary = draft.splitSummary
-                )
-                if (res.isSuccess) {
-                    updatedList.add(
-                        existing.copy(
-                            amountMinor = draft.amountMinor,
-                            currency = draft.currency.code,
-                            fxRateToBase = fx,
-                            amountBaseMinor = baseMinor,
-                            merchant = draft.merchant,
-                            category = draft.category,
-                            note = draft.note,
-                            needsReview = draft.needsReview,
-                            splitSummary = draft.splitSummary
+            val currentUi = (dashboardState.value as? DataState.Success)?.data
+            val currentIds = currentUi?.expenses?.map { it.id }?.toSet()
+            val savedIds = savedExpenses.map { it.id }
+
+            if (refined.size == savedExpenses.size) {
+                val updatedList = mutableListOf<Expense>()
+                savedExpenses.zip(refined).forEach { (existing, draft) ->
+                    if (currentIds != null && existing.id !in currentIds &&
+                        _visualReceipt.value?.savedExpenseIds?.contains(existing.id) != true
+                    ) {
+                        return@forEach
+                    }
+                    val fx = SupportedCurrency.fxRate(draft.currency, baseCurrency)
+                    val baseMinor = SupportedCurrency.convertMinor(draft.amountMinor, draft.currency, baseCurrency)
+                    val res = repository.updateExpense(
+                        expenseId = existing.id,
+                        amountMinor = draft.amountMinor,
+                        currency = draft.currency.code,
+                        fxRateToBase = fx,
+                        amountBaseMinor = baseMinor,
+                        merchant = draft.merchant,
+                        category = draft.category,
+                        note = draft.note,
+                        needsReview = draft.needsReview,
+                        recurring = existing.recurring,
+                        splitSummary = draft.splitSummary
+                    )
+                    if (res.isSuccess) {
+                        updatedList.add(
+                            existing.copy(
+                                amountMinor = draft.amountMinor,
+                                currency = draft.currency.code,
+                                fxRateToBase = fx,
+                                amountBaseMinor = baseMinor,
+                                merchant = draft.merchant,
+                                category = draft.category,
+                                note = draft.note,
+                                needsReview = draft.needsReview,
+                                splitSummary = draft.splitSummary
+                            )
                         )
+                    }
+                }
+
+                val currentReceipt = _visualReceipt.value
+                if (updatedList.size == savedExpenses.size && currentReceipt?.savedExpenseIds == savedIds) {
+                    _visualReceipt.value = currentReceipt.copy(
+                        primaryExpense = updatedList.first(),
+                        savedExpenses = updatedList,
+                        parsedByAi = true
                     )
                 }
-            }
-
-            val currentReceipt = _visualReceipt.value
-            val savedIds = savedExpenses.map { it.id }
-            if (updatedList.size == savedExpenses.size && currentReceipt?.savedExpenseIds == savedIds) {
-                _visualReceipt.value = currentReceipt.copy(
-                    primaryExpense = updatedList.first(),
-                    savedExpenses = updatedList,
-                    parsedByAi = true
+            } else {
+                // LLM split the input into a different number of items; replace tentative entries safely
+                val stillExists = currentIds == null || savedIds.all { it in currentIds }
+                if (!stillExists) return@launch
+                savedIds.forEach { repository.deleteExpense(it) }
+                val latestUi = currentUi ?: return@launch
+                val source = ExpenseSource.fromCode(savedExpenses.first().source)
+                saveDraftsToFirestore(
+                    drafts = refined,
+                    source = source,
+                    rawText = rawText,
+                    ui = latestUi,
+                    transcript = _visualReceipt.value?.takeIf { it.savedExpenseIds == savedIds }?.transcript
                 )
             }
         }
@@ -1083,6 +1218,13 @@ class MicMintViewModel(
 
     override fun onCleared() {
         recordingTickerJob?.cancel()
+        recordingTickerJob = null
+        if (usingExternalSpeechRecognizer) {
+            usingExternalSpeechRecognizer = false
+            externalSpeechCancelHandler?.invoke()
+        }
+        externalSpeechStopHandler = null
+        externalSpeechCancelHandler = null
         voiceRecorder.cancelRecording()
         super.onCleared()
     }

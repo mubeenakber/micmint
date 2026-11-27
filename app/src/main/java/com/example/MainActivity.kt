@@ -10,6 +10,7 @@ import android.provider.Settings
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.compose.foundation.background
@@ -49,6 +50,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -73,6 +75,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.ai.MicMintAiService
+import com.example.audio.SpeechRecognizerCallbacks
+import com.example.audio.SpeechRecognizerController
 import com.example.data.MicMintRepository
 import com.example.firebase.configureAppCheck
 import com.example.model.AppLanguage
@@ -121,6 +125,7 @@ private enum class MicMintRoute(
 
 class MainActivity : FragmentActivity() {
     private lateinit var securityStore: AppSecurityStore
+    private lateinit var speechRecognizerController: SpeechRecognizerController
     private val launchOpenQuote = mutableStateOf(false)
     private val launchSharedSms = mutableStateOf<String?>(null)
     private val showMicRationaleDialog = mutableStateOf(false)
@@ -137,18 +142,22 @@ class MainActivity : FragmentActivity() {
     private var latestSecurityConfig = AppSecurityConfig()
     private var lastBackgroundedElapsedMillis: Long? = null
     private var pendingMicGrantedAction: (() -> Unit)? = null
+    private var activeVoiceCancelCallback: (() -> Unit)? = null
 
     private val recordAudioPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         val action = pendingMicGrantedAction
         pendingMicGrantedAction = null
-        if (granted) {
+        if (granted && hasRecordAudioPermission()) {
             micPermissionError.value = null
             showOpenSettingsDialog.value = false
             action?.invoke()
         } else {
-            val permanentlyDenied = !shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)
+            val permanentlyDenied = !ActivityCompat.shouldShowRequestPermissionRationale(
+                this,
+                Manifest.permission.RECORD_AUDIO
+            )
             if (permanentlyDenied) {
                 showOpenSettingsDialog.value = true
             }
@@ -164,6 +173,8 @@ class MainActivity : FragmentActivity() {
         configureAppCheck(this, intent)
         enableEdgeToEdge()
         securityStore = AppSecurityStore(applicationContext)
+        speechRecognizerController = SpeechRecognizerController(this)
+        lifecycle.addObserver(speechRecognizerController)
         deviceSecurityStatus.value = BiometricAuthHelper.checkStatus(this)
         QuoteNotificationManager.ensureChannels(this)
         handleIncomingIntent(intent)
@@ -253,6 +264,10 @@ class MainActivity : FragmentActivity() {
                                 onDismissMicPermissionError = { micPermissionError.value = null },
                                 onRequestMicrophoneAndRun = { onGranted ->
                                     ensureRecordAudioPermission(onGranted)
+                                },
+                                speechRecognizerController = speechRecognizerController,
+                                onRegisterVoiceCancel = { cancelFn ->
+                                    activeVoiceCancelCallback = cancelFn
                                 },
                                 securityConfig = securityConfig,
                                 deviceSecurityStatus = deviceSecurityStatus.value,
@@ -391,7 +406,7 @@ class MainActivity : FragmentActivity() {
                                 Button(
                                     onClick = {
                                         showMicRationaleDialog.value = false
-                                        recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                        launchRecordAudioPermissionRequest()
                                     }
                                 ) {
                                     Text("Allow Microphone")
@@ -474,6 +489,10 @@ class MainActivity : FragmentActivity() {
 
     override fun onStop() {
         super.onStop()
+        activeVoiceCancelCallback?.invoke()
+        if (::speechRecognizerController.isInitialized) {
+            speechRecognizerController.cancel()
+        }
         if (!isChangingConfigurations) {
             lastBackgroundedElapsedMillis = SystemClock.elapsedRealtime()
             if (latestSecurityConfig.isLockEnabled &&
@@ -482,6 +501,16 @@ class MainActivity : FragmentActivity() {
                 isSessionUnlocked.value = false
             }
         }
+    }
+
+    override fun onDestroy() {
+        activeVoiceCancelCallback = null
+        pendingMicGrantedAction = null
+        if (::speechRecognizerController.isInitialized) {
+            lifecycle.removeObserver(speechRecognizerController)
+            speechRecognizerController.destroy()
+        }
+        super.onDestroy()
     }
 
     fun hasRecordAudioPermission(): Boolean =
@@ -497,10 +526,21 @@ class MainActivity : FragmentActivity() {
             return
         }
         pendingMicGrantedAction = onGranted
-        if (shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) {
+        if (ActivityCompat.shouldShowRequestPermissionRationale(this, Manifest.permission.RECORD_AUDIO)) {
             showMicRationaleDialog.value = true
         } else {
+            launchRecordAudioPermissionRequest()
+        }
+    }
+
+    private fun launchRecordAudioPermissionRequest() {
+        runCatching {
             recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }.onFailure {
+            pendingMicGrantedAction = null
+            micPermissionError.value =
+                "Could not open microphone permission prompt. Enable Microphone permission in App Settings."
+            showOpenSettingsDialog.value = true
         }
     }
 
@@ -538,6 +578,8 @@ private fun MicMintApp(
     micPermissionError: String?,
     onDismissMicPermissionError: () -> Unit,
     onRequestMicrophoneAndRun: (() -> Unit) -> Unit,
+    speechRecognizerController: SpeechRecognizerController,
+    onRegisterVoiceCancel: ((() -> Unit)?) -> Unit,
     securityConfig: AppSecurityConfig,
     deviceSecurityStatus: DeviceSecurityStatus,
     onRequestCreatePin: () -> Unit,
@@ -565,6 +607,14 @@ private fun MicMintApp(
             }
         }
     )
+
+    DisposableEffect(viewModel) {
+        onRegisterVoiceCancel { viewModel.cancelVoiceRecording() }
+        onDispose {
+            onRegisterVoiceCancel(null)
+            viewModel.cancelVoiceRecording()
+        }
+    }
 
     val dashboardState by viewModel.dashboardState.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
@@ -741,7 +791,48 @@ private fun MicMintApp(
                                             visualReceipt = visualReceipt,
                                             onConsumePrefilledTranscript = { viewModel.consumePrefilledTranscript() },
                                             onStartVoiceRecording = {
-                                                onRequestMicrophoneAndRun { viewModel.startVoiceRecording() }
+                                                onRequestMicrophoneAndRun {
+                                                    if (!speechRecognizerController.hasAudioPermission()) {
+                                                        return@onRequestMicrophoneAndRun
+                                                    }
+                                                    viewModel.startVoiceRecording(
+                                                        onStartExternalSpeech = { lang ->
+                                                            if (!speechRecognizerController.hasAudioPermission() ||
+                                                                !speechRecognizerController.isAvailable()
+                                                            ) {
+                                                                false
+                                                            } else {
+                                                                speechRecognizerController.startListening(
+                                                                    language = lang,
+                                                                    callbacks = object : SpeechRecognizerCallbacks {
+                                                                        override fun onReady() = Unit
+
+                                                                        override fun onAmplitude(normalizedAmplitude: Float) {
+                                                                            viewModel.onExternalSpeechAmplitude(normalizedAmplitude)
+                                                                        }
+
+                                                                        override fun onPartialTranscript(partialText: String) = Unit
+
+                                                                        override fun onFinalTranscript(transcript: String) {
+                                                                            viewModel.onExternalSpeechResult(transcript)
+                                                                        }
+
+                                                                        override fun onError(message: String) {
+                                                                            viewModel.onExternalSpeechError(message)
+                                                                        }
+                                                                    }
+                                                                )
+                                                                true
+                                                            }
+                                                        },
+                                                        onStopExternalSpeech = {
+                                                            speechRecognizerController.stopListening()
+                                                        },
+                                                        onCancelExternalSpeech = {
+                                                            speechRecognizerController.cancel()
+                                                        }
+                                                    )
+                                                }
                                             },
                                             onStopVoiceRecording = { viewModel.stopVoiceRecordingAndParse() },
                                             onCancelVoiceRecording = { viewModel.cancelVoiceRecording() },

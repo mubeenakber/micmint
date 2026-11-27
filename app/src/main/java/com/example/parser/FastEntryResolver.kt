@@ -27,8 +27,7 @@ object FastEntryResolver {
             .filter { it.amountMinor > 0L }
 
         return if (localDrafts.isNotEmpty()) {
-            val needsRefinement = isOnline && preferAi &&
-                (LocalLexiconParser.isComplexPhrase(rawText) || localDrafts.any { it.needsReview })
+            val needsRefinement = isOnline && preferAi
             FastEntryPlan.InstantSave(
                 drafts = localDrafts,
                 shouldRefineWithAi = needsRefinement

@@ -112,7 +112,7 @@ class MicMintAiService {
 
     private val voiceAudioModel by lazy {
         Firebase.ai.generativeModel(
-            modelName = FAST_PARSE_MODEL_NAME,
+            modelName = MODEL_NAME,
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = voiceTranscriptSchema
@@ -146,15 +146,24 @@ class MicMintAiService {
                 }
             }
             val prompt = """
-                You are MicMint's multilingual financial transaction parser.
-                Parse the user's expense input into one or more structured transactions.
+                You are MicMint's multilingual financial transaction parser & smart categorizer.
+                Parse the user's expense input into one or more structured transactions and assign the best matching category.
                 Handle code-switching between English, Roman Urdu, Urdu script, and Punjabi.
+                Category guide (ALWAYS pick the most accurate specific category from Allowed categories; use 'Other' ONLY if nothing fits):
+                - Groceries: supermarket, produce, meat, milk, bread, pantry, sabzi, kiryana
+                - Dining: restaurants, cafes, tea/chai, coffee, fast food, snacks, food delivery
+                - Transport: taxi, Uber, Careem, inDrive, Bykea, petrol/fuel, parking, metro, bus
+                - Bills & Top-ups: electricity, gas, water utility, internet/wifi, mobile load, phone plan, streaming/subscriptions (Netflix, Spotify)
+                - Household Services: rent, maid/domestic help, laundry, repairs, plumber, electrician, barber/salon, tuition
+                - Shopping: clothing, shoes, electronics, Amazon/Daraz, gifts, home goods, accessories
+                - Health: doctor, dentist, pharmacy, medicine, hospital, lab tests, gym/fitness
+                - Giving & Savings: charity, zakat, sadqa, gifts of money, savings, committee, loan/udhaar
+                - Travel: flights, hotels, train tickets, vacation booking
                 Examples:
                 - "do hazaar ka grocery" -> amountMajor: 2000, currency: ${defaultCurrency.code}, category: Groceries
                 - "do kilo aloo 400 aur chai 150" -> TWO expenses: 400 (Groceries) and 150 (Dining)
-                - "Burger 800, taxi 350, and 200 for water" -> THREE expenses
-                - "Split dinner 4500 with Sara and Ahmed" -> amountMajor: 4500, splitSummary: "Split 3 ways with Sara & Ahmed"
-                - "McD Gulberg 14 bucks" -> merchant: "McDonald's", currency: USD, amountMajor: 14.0
+                - "Netflix 1500" -> merchant: "Netflix", category: "Bills & Top-ups", amountMajor: 1500
+                - "Split dinner 4500 with Sara and Ahmed" -> amountMajor: 4500, category: "Dining", splitSummary: "Split 3 ways with Sara & Ahmed"
 
                 User default currency: ${defaultCurrency.code}
                 User preferred language: ${language.label}
@@ -206,10 +215,11 @@ class MicMintAiService {
             }
             val prompt = """
                 Listen carefully to this voice expense recording for MicMint.
-                1) Transcribe what the speaker said verbatim in 'transcript'. The speaker may use ${language.label} or mix English, Roman Urdu, Urdu, and Punjabi (e.g., "do hazaar ka grocery", "chai 150 aur careem 450", "Spent 14 dollars at McDonald's").
-                2) Parse the transcript into one or more structured expense items in 'expenses'.
+                1) Transcribe what the speaker said verbatim in 'transcript'. The speaker may use ${language.label} or mix English, Roman Urdu, Urdu, and Punjabi (e.g., "do hazaar ka grocery", "chai 150 aur careem 450").
+                2) Parse the transcript into one or more structured expense items in 'expenses' and categorize each one accurately.
                    - Split multi-item recordings into separate entries.
                    - Do not confuse item unit quantities (like "do kilo aloo 400") with currency amounts; the money amount is 400.
+                   - Always choose the best specific category from Allowed categories (Groceries, Dining, Transport, Bills & Top-ups, Household Services, Shopping, Health, Giving & Savings, Travel); use 'Other' only as a last resort.
                    - If no expense or clear speech is present, return an empty 'expenses' array and describe what you heard in 'transcript'.
 
                 User default currency: ${defaultCurrency.code}
@@ -219,18 +229,14 @@ class MicMintAiService {
             """.trimIndent()
 
             val jsonStr = withContext(Dispatchers.IO) {
-                Log.d(TAG, "Streaming ${audioBytes.size} bytes ($mimeType) to Firebase AI ($FAST_PARSE_MODEL_NAME)")
+                Log.d(TAG, "Sending ${audioBytes.size} bytes ($mimeType) to Firebase AI ($MODEL_NAME)")
                 val inputContent = content {
                     inlineData(audioBytes, mimeType)
                     text(prompt)
                 }
-                val accumulated = StringBuilder()
                 withTimeout(AI_TIMEOUT_MS) {
-                    voiceAudioModel.generateContentStream(inputContent).collect { chunk ->
-                        accumulated.append(chunk.text.orEmpty())
-                    }
+                    voiceAudioModel.generateContent(inputContent).text?.trim().orEmpty()
                 }
-                accumulated.toString().trim()
             }
 
             if (jsonStr.isBlank()) {
@@ -365,7 +371,10 @@ class MicMintAiService {
             val amountMajor = obj.optDouble("amountMajor", 0.0)
             val currency = SupportedCurrency.fromCode(obj.optString("currency", defaultCurrency.code))
             val merchant = obj.optString("merchant", "Expense").take(80).ifBlank { "Expense" }
-            val category = obj.optString("category", "Other").take(40).ifBlank { "Other" }
+            val rawCategory = obj.optString("category", "Other").take(40).ifBlank { "Other" }
+            val category = MicMintCategories.defaultCategories.firstOrNull {
+                it.equals(rawCategory, ignoreCase = true)
+            } ?: "Other"
             val note = if (obj.isNull("note")) null else obj.optString("note").takeIf { it.isNotBlank() }
             val splitSummary = if (obj.isNull("splitSummary")) null else obj.optString("splitSummary").takeIf { it.isNotBlank() }
             val confidence = obj.optDouble("confidence", 0.9)
