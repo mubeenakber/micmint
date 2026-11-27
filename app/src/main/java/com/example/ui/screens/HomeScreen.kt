@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -420,18 +421,21 @@ fun HomeScreen(
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
                                             Row(
+                                                modifier = Modifier.weight(1f),
                                                 verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                                             ) {
                                                 RecordingPulseDot()
                                                 Text(
                                                     text = "Recording (${language.label})",
                                                     style = MaterialTheme.typography.titleMedium,
                                                     fontWeight = FontWeight.SemiBold,
-                                                    color = MaterialTheme.colorScheme.onSurface
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
                                                 )
                                             }
                                             val mins = voiceState.elapsedSeconds / 60
@@ -440,7 +444,9 @@ fun HomeScreen(
                                                 text = String.format(Locale.US, "%02d:%02d / 01:00", mins, secs),
                                                 style = MaterialTheme.typography.labelLarge,
                                                 fontFamily = JetBrainsMonoFontFamily,
-                                                color = MaterialTheme.colorScheme.error
+                                                color = MaterialTheme.colorScheme.error,
+                                                maxLines = 1,
+                                                softWrap = false
                                             )
                                         }
 
@@ -475,32 +481,44 @@ fun HomeScreen(
                                         ) {
                                             OutlinedButton(
                                                 onClick = onCancelVoiceRecording,
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                                 modifier = Modifier
                                                     .weight(1f)
-                                                    .height(48.dp)
+                                                    .heightIn(min = 48.dp)
                                                     .testTag("voice_cancel_button")
                                             ) {
                                                 Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp))
                                                 Spacer(Modifier.width(6.dp))
-                                                Text("Cancel")
+                                                Text(
+                                                    text = "Cancel",
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
                                             }
                                             Button(
                                                 onClick = {
                                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                                     onStopVoiceRecording()
                                                 },
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                                 colors = ButtonDefaults.buttonColors(
                                                     containerColor = MaterialTheme.colorScheme.error,
                                                     contentColor = Color.White
                                                 ),
                                                 modifier = Modifier
-                                                    .weight(1.4f)
-                                                    .height(48.dp)
+                                                    .weight(1.35f)
+                                                    .heightIn(min = 48.dp)
                                                     .testTag("voice_stop_button")
                                             ) {
                                                 Icon(Icons.Filled.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
                                                 Spacer(Modifier.width(6.dp))
-                                                Text("Stop & Parse")
+                                                Text(
+                                                    text = "Stop & Parse",
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
                                             }
                                         }
                                     }
@@ -523,7 +541,7 @@ fun HomeScreen(
                                         )
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = "Transcribing & parsing with Firebase AI...",
+                                                text = "Recognizing your speech...",
                                                 style = MaterialTheme.typography.titleMedium,
                                                 fontWeight = FontWeight.SemiBold
                                             )
@@ -571,7 +589,7 @@ fun HomeScreen(
                                             fontWeight = FontWeight.SemiBold
                                         )
                                         Text(
-                                            text = "Speak naturally in ${language.label} — Firebase AI transcribes & parses.",
+                                            text = "Speak naturally in ${language.label} using your device mic.",
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -587,6 +605,8 @@ fun HomeScreen(
                             activeVoiceError.contains("App Check", ignoreCase = true) ||
                                 activeVoiceError.contains("Firebase AI", ignoreCase = true) ||
                                 activeVoiceError.contains("timed out", ignoreCase = true) ||
+                                activeVoiceError.contains("unavailable", ignoreCase = true) ||
+                                activeVoiceError.contains("not complete", ignoreCase = true) ||
                                 activeVoiceError.contains("403")
                             )
                         Surface(

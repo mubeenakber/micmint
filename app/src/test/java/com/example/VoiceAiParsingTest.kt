@@ -57,5 +57,13 @@ class VoiceAiParsingTest {
             SpeechRecognizerController.mapErrorMessage(SpeechRecognizer.ERROR_AUDIO)
                 .contains("Microphone", ignoreCase = true)
         )
+        assertTrue(
+            SpeechRecognizerController.mapErrorMessage(SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE)
+                .contains("language", ignoreCase = true)
+        )
+        assertTrue(
+            SpeechRecognizerController.mapErrorMessage(SpeechRecognizer.ERROR_CLIENT)
+                .contains("mic", ignoreCase = true)
+        )
     }
 }

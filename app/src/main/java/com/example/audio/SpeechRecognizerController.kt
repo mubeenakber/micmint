@@ -263,6 +263,11 @@ class SpeechRecognizerController(
                 "Voice recognizer is busy. Wait a moment and try again."
             SpeechRecognizer.ERROR_SERVER ->
                 "Speech service is temporarily unavailable."
+            SpeechRecognizer.ERROR_CLIENT ->
+                "Voice input could not start. Tap Try Device Speech or check mic access."
+            SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED,
+            SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ->
+                "Selected speech language is unavailable on this phone. Check Google voice settings or type below."
             else ->
                 "Voice recognition could not complete. Try again or type below."
         }

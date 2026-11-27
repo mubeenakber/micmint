@@ -133,12 +133,13 @@ class MicMintViewModel(
     private val voiceRecorder = VoiceRecorderManager(appContext)
     private var recordingTickerJob: Job? = null
     private var audioStopJob: Job? = null
+    private var externalSpeechTimeoutJob: Job? = null
     private var isStartingRecording: Boolean = false
     private var usingExternalSpeechRecognizer: Boolean = false
     private var externalSpeechAmplitude: Float = 0.08f
     private var externalSpeechStopHandler: (() -> Unit)? = null
     private var externalSpeechCancelHandler: (() -> Unit)? = null
-    private var preferDeviceSpeechForSession: Boolean = false
+    private var preferDeviceSpeechForSession: Boolean = true
 
     private val _selectedWalletId = MutableStateFlow<String?>(null)
     private val _isBusy = MutableStateFlow(false)
@@ -340,37 +341,12 @@ class MicMintViewModel(
         val ui = (dashboardState.value as? DataState.Success)?.data
         val language = AppLanguage.fromCode(ui?.profile?.language)
 
-        if ((ui != null && !ui.isOnline) || preferDeviceSpeechForSession) {
-            if (onStartExternalSpeech != null && onStartExternalSpeech(language)) {
-                beginExternalSpeechTicker()
-                return
-            }
-            if (ui != null && !ui.isOnline) {
-                _voiceState.value = VoiceCaptureState.Error(
-                    "Voice AI transcription needs internet. Use Whisper text below for instant offline logging."
-                )
-                return
-            }
-        }
-
-        isStartingRecording = true
-        viewModelScope.launch {
-            try {
-                if (audioStopJob?.isActive == true) {
-                    audioStopJob?.join()
-                }
-                if (_voiceState.value is VoiceCaptureState.Recording ||
-                    _voiceState.value is VoiceCaptureState.Processing
-                ) {
-                    return@launch
-                }
-                beginRecorderSession(
-                    language = language,
-                    onStartExternalSpeech = onStartExternalSpeech
-                )
-            } finally {
-                isStartingRecording = false
-            }
+        if (onStartExternalSpeech != null && onStartExternalSpeech(language)) {
+            beginExternalSpeechTicker()
+        } else {
+            _voiceState.value = VoiceCaptureState.Error(
+                "Device speech recognition is not available on this phone. Use Whisper text below anytime."
+            )
         }
     }
 
@@ -484,6 +460,8 @@ class MicMintViewModel(
     fun onExternalSpeechResult(transcript: String) {
         recordingTickerJob?.cancel()
         recordingTickerJob = null
+        externalSpeechTimeoutJob?.cancel()
+        externalSpeechTimeoutJob = null
         usingExternalSpeechRecognizer = false
         val cleaned = transcript.trim()
         if (cleaned.isEmpty()) {
@@ -499,6 +477,8 @@ class MicMintViewModel(
     fun onExternalSpeechError(message: String) {
         recordingTickerJob?.cancel()
         recordingTickerJob = null
+        externalSpeechTimeoutJob?.cancel()
+        externalSpeechTimeoutJob = null
         usingExternalSpeechRecognizer = false
         _voiceState.value = VoiceCaptureState.Error(message)
     }
@@ -506,6 +486,8 @@ class MicMintViewModel(
     fun cancelVoiceRecording() {
         recordingTickerJob?.cancel()
         recordingTickerJob = null
+        externalSpeechTimeoutJob?.cancel()
+        externalSpeechTimeoutJob = null
         if (usingExternalSpeechRecognizer) {
             usingExternalSpeechRecognizer = false
             externalSpeechCancelHandler?.invoke()
@@ -524,6 +506,17 @@ class MicMintViewModel(
         if (usingExternalSpeechRecognizer) {
             _voiceState.value = VoiceCaptureState.Processing
             externalSpeechStopHandler?.invoke()
+            externalSpeechTimeoutJob?.cancel()
+            externalSpeechTimeoutJob = viewModelScope.launch {
+                delay(5000L)
+                if (_voiceState.value is VoiceCaptureState.Processing && usingExternalSpeechRecognizer) {
+                    usingExternalSpeechRecognizer = false
+                    externalSpeechCancelHandler?.invoke()
+                    _voiceState.value = VoiceCaptureState.Error(
+                        "Speech recognition timed out. Tap the mic and speak clearly."
+                    )
+                }
+            }
             return
         }
 
@@ -659,7 +652,12 @@ class MicMintViewModel(
             }
             is FastEntryPlan.RequiresAiFallback -> {
                 if (!plan.canCallAi) {
-                    _statusMessage.value = "Couldn't detect an amount. Try e.g. 'Chai 150' or '2k grocery'."
+                    if (source == ExpenseSource.VOICE) {
+                        _prefilledTranscript.value = trimmed
+                        _statusMessage.value = "Heard \"$trimmed\" — add an amount below and tap Send."
+                    } else {
+                        _statusMessage.value = "Couldn't detect an amount. Try e.g. 'Chai 150' or '2k grocery'."
+                    }
                     return
                 }
                 viewModelScope.launch {
@@ -673,11 +671,15 @@ class MicMintViewModel(
                         )
                         val drafts = aiResult.getOrElse { err ->
                             Log.w(TAG, "AI fallback failed: ${err.message}")
-                            _statusMessage.value = err.message ?: "Could not parse expense"
                             emptyList()
                         }
                         if (drafts.isEmpty()) {
-                            _statusMessage.value = "Couldn't detect an amount. Try e.g. 'Chai 150' or '2k grocery'."
+                            if (source == ExpenseSource.VOICE) {
+                                _prefilledTranscript.value = trimmed
+                                _statusMessage.value = "Heard \"$trimmed\" — add an amount below and tap Send."
+                            } else {
+                                _statusMessage.value = "Couldn't detect an amount. Try e.g. 'Chai 150' or '2k grocery'."
+                            }
                             return@launch
                         }
                         saveDraftsToFirestore(
@@ -1248,6 +1250,8 @@ class MicMintViewModel(
     override fun onCleared() {
         recordingTickerJob?.cancel()
         recordingTickerJob = null
+        externalSpeechTimeoutJob?.cancel()
+        externalSpeechTimeoutJob = null
         if (usingExternalSpeechRecognizer) {
             usingExternalSpeechRecognizer = false
             externalSpeechCancelHandler?.invoke()

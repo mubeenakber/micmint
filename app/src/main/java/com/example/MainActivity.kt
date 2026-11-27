@@ -845,50 +845,6 @@ private fun MicMintApp(
                                                     if (!speechRecognizerController.hasAudioPermission()) {
                                                         return@onRequestMicrophoneAndRun
                                                     }
-                                                    viewModel.startVoiceRecording(
-                                                        onStartExternalSpeech = { lang ->
-                                                            if (!speechRecognizerController.hasAudioPermission() ||
-                                                                !speechRecognizerController.isAvailable()
-                                                            ) {
-                                                                false
-                                                            } else {
-                                                                speechRecognizerController.startListening(
-                                                                    language = lang,
-                                                                    callbacks = object : SpeechRecognizerCallbacks {
-                                                                        override fun onReady() = Unit
-
-                                                                        override fun onAmplitude(normalizedAmplitude: Float) {
-                                                                            viewModel.onExternalSpeechAmplitude(normalizedAmplitude)
-                                                                        }
-
-                                                                        override fun onPartialTranscript(partialText: String) = Unit
-
-                                                                        override fun onFinalTranscript(transcript: String) {
-                                                                            viewModel.onExternalSpeechResult(transcript)
-                                                                        }
-
-                                                                        override fun onError(message: String) {
-                                                                            viewModel.onExternalSpeechError(message)
-                                                                        }
-                                                                    }
-                                                                )
-                                                                true
-                                                            }
-                                                        },
-                                                        onStopExternalSpeech = {
-                                                            speechRecognizerController.stopListening()
-                                                        },
-                                                        onCancelExternalSpeech = {
-                                                            speechRecognizerController.cancel()
-                                                        }
-                                                    )
-                                                }
-                                            },
-                                            onStartDeviceSpeech = {
-                                                onRequestMicrophoneAndRun {
-                                                    if (!speechRecognizerController.hasAudioPermission()) {
-                                                        return@onRequestMicrophoneAndRun
-                                                    }
                                                     if (speechRecognizerController.isAvailable()) {
                                                         viewModel.startDeviceSpeechRecording(
                                                             onStartExternalSpeech = { lang ->
@@ -930,6 +886,55 @@ private fun MicMintApp(
                                                             onError = { msg -> viewModel.onExternalSpeechError(msg) }
                                                         ) ?: false
                                                         if (!launched) {
+                                                            viewModel.onExternalSpeechError(
+                                                                "Device speech recognition is not installed on this phone. Use Whisper text below."
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                            onStartDeviceSpeech = {
+                                                onRequestMicrophoneAndRun {
+                                                    if (!speechRecognizerController.hasAudioPermission()) {
+                                                        return@onRequestMicrophoneAndRun
+                                                    }
+                                                    val uiState = (dashboardState as? DataState.Success)?.data
+                                                    val lang = AppLanguage.fromCode(uiState?.profile?.language)
+                                                    val launchedPrompt = (context as? MainActivity)?.launchSystemSpeechPrompt(
+                                                        language = lang,
+                                                        onTranscript = { text -> viewModel.onExternalSpeechResult(text) },
+                                                        onError = { msg -> viewModel.onExternalSpeechError(msg) }
+                                                    ) ?: false
+                                                    if (!launchedPrompt) {
+                                                        if (speechRecognizerController.isAvailable()) {
+                                                            viewModel.startDeviceSpeechRecording(
+                                                                onStartExternalSpeech = { recLang ->
+                                                                    speechRecognizerController.startListening(
+                                                                        language = recLang,
+                                                                        callbacks = object : SpeechRecognizerCallbacks {
+                                                                            override fun onReady() = Unit
+                                                                            override fun onAmplitude(normalizedAmplitude: Float) {
+                                                                                viewModel.onExternalSpeechAmplitude(normalizedAmplitude)
+                                                                            }
+                                                                            override fun onPartialTranscript(partialText: String) = Unit
+                                                                            override fun onFinalTranscript(transcript: String) {
+                                                                                viewModel.onExternalSpeechResult(transcript)
+                                                                            }
+                                                                            override fun onError(message: String) {
+                                                                                viewModel.onExternalSpeechError(message)
+                                                                            }
+                                                                        }
+                                                                    )
+                                                                    true
+                                                                },
+                                                                onStopExternalSpeech = {
+                                                                    speechRecognizerController.stopListening()
+                                                                },
+                                                                onCancelExternalSpeech = {
+                                                                    speechRecognizerController.cancel()
+                                                                }
+                                                            )
+                                                        } else {
                                                             viewModel.onExternalSpeechError(
                                                                 "Device speech recognition is not installed on this phone. Use Whisper text below."
                                                             )
