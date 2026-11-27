@@ -1,12 +1,14 @@
 package com.example
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
+import android.speech.RecognizerIntent
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -143,6 +145,26 @@ class MainActivity : FragmentActivity() {
     private var lastBackgroundedElapsedMillis: Long? = null
     private var pendingMicGrantedAction: (() -> Unit)? = null
     private var activeVoiceCancelCallback: (() -> Unit)? = null
+    private var pendingSystemSpeechResult: ((String) -> Unit)? = null
+    private var pendingSystemSpeechError: ((String) -> Unit)? = null
+
+    private val systemSpeechPromptLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val onSuccess = pendingSystemSpeechResult
+        val onError = pendingSystemSpeechError
+        pendingSystemSpeechResult = null
+        pendingSystemSpeechError = null
+        if (result.resultCode == Activity.RESULT_OK) {
+            val matches = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+            val transcript = matches?.firstOrNull()?.trim().orEmpty()
+            if (transcript.isNotEmpty()) {
+                onSuccess?.invoke(transcript)
+            } else {
+                onError?.invoke("No speech detected. Tap the mic and speak clearly.")
+            }
+        }
+    }
 
     private val recordAudioPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -506,11 +528,39 @@ class MainActivity : FragmentActivity() {
     override fun onDestroy() {
         activeVoiceCancelCallback = null
         pendingMicGrantedAction = null
+        pendingSystemSpeechResult = null
+        pendingSystemSpeechError = null
         if (::speechRecognizerController.isInitialized) {
             lifecycle.removeObserver(speechRecognizerController)
             speechRecognizerController.destroy()
         }
         super.onDestroy()
+    }
+
+    fun launchSystemSpeechPrompt(
+        language: AppLanguage,
+        onTranscript: (String) -> Unit,
+        onError: (String) -> Unit
+    ): Boolean {
+        if (!hasRecordAudioPermission()) return false
+        val speechIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, language.speechLocale)
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak expense (e.g. Chai 150)")
+        }
+        if (speechIntent.resolveActivity(packageManager) == null) {
+            return false
+        }
+        pendingSystemSpeechResult = onTranscript
+        pendingSystemSpeechError = onError
+        return runCatching {
+            systemSpeechPromptLauncher.launch(speechIntent)
+            true
+        }.getOrElse {
+            pendingSystemSpeechResult = null
+            pendingSystemSpeechError = null
+            false
+        }
     }
 
     fun hasRecordAudioPermission(): Boolean =
@@ -834,41 +884,35 @@ private fun MicMintApp(
                                                     )
                                                 }
                                             },
-                                            onStartDeviceSpeech = if (speechRecognizerController.isAvailable()) {
-                                                {
-                                                    onRequestMicrophoneAndRun {
-                                                        if (!speechRecognizerController.hasAudioPermission()) {
-                                                            return@onRequestMicrophoneAndRun
-                                                        }
+                                            onStartDeviceSpeech = {
+                                                onRequestMicrophoneAndRun {
+                                                    if (!speechRecognizerController.hasAudioPermission()) {
+                                                        return@onRequestMicrophoneAndRun
+                                                    }
+                                                    if (speechRecognizerController.isAvailable()) {
                                                         viewModel.startDeviceSpeechRecording(
                                                             onStartExternalSpeech = { lang ->
-                                                                if (!speechRecognizerController.hasAudioPermission() ||
-                                                                    !speechRecognizerController.isAvailable()
-                                                                ) {
-                                                                    false
-                                                                } else {
-                                                                    speechRecognizerController.startListening(
-                                                                        language = lang,
-                                                                        callbacks = object : SpeechRecognizerCallbacks {
-                                                                            override fun onReady() = Unit
+                                                                speechRecognizerController.startListening(
+                                                                    language = lang,
+                                                                    callbacks = object : SpeechRecognizerCallbacks {
+                                                                        override fun onReady() = Unit
 
-                                                                            override fun onAmplitude(normalizedAmplitude: Float) {
-                                                                                viewModel.onExternalSpeechAmplitude(normalizedAmplitude)
-                                                                            }
-
-                                                                            override fun onPartialTranscript(partialText: String) = Unit
-
-                                                                            override fun onFinalTranscript(transcript: String) {
-                                                                                viewModel.onExternalSpeechResult(transcript)
-                                                                            }
-
-                                                                            override fun onError(message: String) {
-                                                                                viewModel.onExternalSpeechError(message)
-                                                                            }
+                                                                        override fun onAmplitude(normalizedAmplitude: Float) {
+                                                                            viewModel.onExternalSpeechAmplitude(normalizedAmplitude)
                                                                         }
-                                                                    )
-                                                                    true
-                                                                }
+
+                                                                        override fun onPartialTranscript(partialText: String) = Unit
+
+                                                                        override fun onFinalTranscript(transcript: String) {
+                                                                            viewModel.onExternalSpeechResult(transcript)
+                                                                        }
+
+                                                                        override fun onError(message: String) {
+                                                                            viewModel.onExternalSpeechError(message)
+                                                                        }
+                                                                    }
+                                                                )
+                                                                true
                                                             },
                                                             onStopExternalSpeech = {
                                                                 speechRecognizerController.stopListening()
@@ -877,10 +921,21 @@ private fun MicMintApp(
                                                                 speechRecognizerController.cancel()
                                                             }
                                                         )
+                                                    } else {
+                                                        val uiState = (dashboardState as? DataState.Success)?.data
+                                                        val lang = AppLanguage.fromCode(uiState?.profile?.language)
+                                                        val launched = (context as? MainActivity)?.launchSystemSpeechPrompt(
+                                                            language = lang,
+                                                            onTranscript = { text -> viewModel.onExternalSpeechResult(text) },
+                                                            onError = { msg -> viewModel.onExternalSpeechError(msg) }
+                                                        ) ?: false
+                                                        if (!launched) {
+                                                            viewModel.onExternalSpeechError(
+                                                                "Device speech recognition is not installed on this phone. Use Whisper text below."
+                                                            )
+                                                        }
                                                     }
                                                 }
-                                            } else {
-                                                null
                                             },
                                             onStopVoiceRecording = { viewModel.stopVoiceRecordingAndParse() },
                                             onCancelVoiceRecording = { viewModel.cancelVoiceRecording() },

@@ -138,6 +138,7 @@ class MicMintViewModel(
     private var externalSpeechAmplitude: Float = 0.08f
     private var externalSpeechStopHandler: (() -> Unit)? = null
     private var externalSpeechCancelHandler: (() -> Unit)? = null
+    private var preferDeviceSpeechForSession: Boolean = false
 
     private val _selectedWalletId = MutableStateFlow<String?>(null)
     private val _isBusy = MutableStateFlow(false)
@@ -339,15 +340,17 @@ class MicMintViewModel(
         val ui = (dashboardState.value as? DataState.Success)?.data
         val language = AppLanguage.fromCode(ui?.profile?.language)
 
-        if (ui != null && !ui.isOnline) {
+        if ((ui != null && !ui.isOnline) || preferDeviceSpeechForSession) {
             if (onStartExternalSpeech != null && onStartExternalSpeech(language)) {
                 beginExternalSpeechTicker()
                 return
             }
-            _voiceState.value = VoiceCaptureState.Error(
-                "Voice AI transcription needs internet. Use Whisper text below for instant offline logging."
-            )
-            return
+            if (ui != null && !ui.isOnline) {
+                _voiceState.value = VoiceCaptureState.Error(
+                    "Voice AI transcription needs internet. Use Whisper text below for instant offline logging."
+                )
+                return
+            }
         }
 
         isStartingRecording = true
@@ -388,6 +391,7 @@ class MicMintViewModel(
         val ui = (dashboardState.value as? DataState.Success)?.data
         val language = AppLanguage.fromCode(ui?.profile?.language)
         if (onStartExternalSpeech(language)) {
+            preferDeviceSpeechForSession = true
             beginExternalSpeechTicker()
         } else {
             _voiceState.value = VoiceCaptureState.Error(
