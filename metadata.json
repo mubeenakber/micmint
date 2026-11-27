@@ -1,0 +1,6 @@
+{
+  "name": "MicMint",
+  "description": "Voice-first personal & shared expense tracker with AI multi-expense parsing, receipt scanning, budgets, multi-currency support, and daily financial IQ quotes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

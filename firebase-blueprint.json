@@ -1,0 +1,201 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "User settings, currency preference, language preference, streak, and goal milestones.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "email": { "type": "string" },
+        "defaultCurrency": { "type": "string", "enum": ["PKR", "USD", "INR", "AED", "GBP", "EUR", "SAR"] },
+        "language": { "type": "string", "enum": ["EN", "UR", "PA"] },
+        "numberGrouping": { "type": "string", "enum": ["STANDARD", "SOUTH_ASIAN"] },
+        "whisperMode": { "type": "boolean" },
+        "quoteNotificationsEnabled": { "type": "boolean" },
+        "budgetAlertsEnabled": { "type": "boolean" },
+        "streakDays": { "type": "integer" },
+        "lastLoggedDay": { "type": "string" },
+        "completedGoals": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "defaultCurrency",
+        "language",
+        "numberGrouping",
+        "whisperMode",
+        "quoteNotificationsEnabled",
+        "budgetAlertsEnabled",
+        "streakDays",
+        "completedGoals",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Expense": {
+      "title": "Expense",
+      "description": "Personal expense entry stored in minor units with multi-currency FX conversion.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "amountMinor": { "type": "integer" },
+        "currency": { "type": "string", "enum": ["PKR", "USD", "INR", "AED", "GBP", "EUR", "SAR"] },
+        "fxRateToBase": { "type": "number" },
+        "amountBaseMinor": { "type": "integer" },
+        "merchant": { "type": "string" },
+        "category": { "type": "string" },
+        "note": { "type": "string" },
+        "source": { "type": "string", "enum": ["VOICE", "TEXT", "RECEIPT", "SMS"] },
+        "rawText": { "type": "string" },
+        "occurredAtMillis": { "type": "integer" },
+        "needsReview": { "type": "boolean" },
+        "recurring": { "type": "boolean" },
+        "splitSummary": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId",
+        "amountMinor",
+        "currency",
+        "fxRateToBase",
+        "amountBaseMinor",
+        "merchant",
+        "category",
+        "source",
+        "occurredAtMillis",
+        "needsReview",
+        "recurring",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CategoryBudget": {
+      "title": "CategoryBudget",
+      "description": "Monthly category spending budget in the user's base currency minor units.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "category": { "type": "string" },
+        "limitBaseMinor": { "type": "integer" },
+        "currency": { "type": "string", "enum": ["PKR", "USD", "INR", "AED", "GBP", "EUR", "SAR"] },
+        "rollover": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "category", "limitBaseMinor", "currency", "rollover", "createdAt", "updatedAt"]
+    },
+    "MerchantRule": {
+      "title": "MerchantRule",
+      "description": "Learned merchant alias and category override from user corrections.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "aliasNormalized": { "type": "string" },
+        "canonicalMerchant": { "type": "string" },
+        "category": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "aliasNormalized", "canonicalMerchant", "category", "createdAt", "updatedAt"]
+    },
+    "SharedWallet": {
+      "title": "SharedWallet",
+      "description": "Household or couples shared wallet with invite code and member list.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "name": { "type": "string" },
+        "inviteCode": { "type": "string" },
+        "currency": { "type": "string", "enum": ["PKR", "USD", "INR", "AED", "GBP", "EUR", "SAR"] },
+        "monthlyBudgetMinor": { "type": "integer" },
+        "memberUids": { "type": "array" },
+        "memberLabels": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "inviteCode", "currency", "monthlyBudgetMinor", "memberUids", "memberLabels", "createdAt", "updatedAt"]
+    },
+    "WalletInvite": {
+      "title": "WalletInvite",
+      "description": "Direct invite code lookup mapping a secret invite code to a shared wallet.",
+      "type": "object",
+      "properties": {
+        "walletId": { "type": "string" },
+        "walletName": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["walletId", "walletName", "ownerId", "createdAt"]
+    },
+    "SharedExpense": {
+      "title": "SharedExpense",
+      "description": "Shared wallet expense with denormalized memberUids and settlement flag.",
+      "type": "object",
+      "properties": {
+        "walletId": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "paidByUid": { "type": "string" },
+        "paidByLabel": { "type": "string" },
+        "amountMinor": { "type": "integer" },
+        "currency": { "type": "string", "enum": ["PKR", "USD", "INR", "AED", "GBP", "EUR", "SAR"] },
+        "merchant": { "type": "string" },
+        "category": { "type": "string" },
+        "note": { "type": "string" },
+        "splitType": { "type": "string", "enum": ["EQUAL", "PAYER_TREATS", "REIMBURSE"] },
+        "settled": { "type": "boolean" },
+        "occurredAtMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "walletId",
+        "memberUids",
+        "paidByUid",
+        "paidByLabel",
+        "amountMinor",
+        "currency",
+        "merchant",
+        "category",
+        "splitType",
+        "settled",
+        "occurredAtMillis",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Authenticated user's profile and preferences."
+    },
+    "/users/{userId}/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/Expense" },
+      "description": "User's personal expense records."
+    },
+    "/users/{userId}/budgets/{budgetId}": {
+      "schema": { "$ref": "#/entities/CategoryBudget" },
+      "description": "User's category budgets."
+    },
+    "/users/{userId}/merchantRules/{ruleId}": {
+      "schema": { "$ref": "#/entities/MerchantRule" },
+      "description": "User's learned merchant-to-category rules."
+    },
+    "/sharedWallets/{walletId}": {
+      "schema": { "$ref": "#/entities/SharedWallet" },
+      "description": "Couples and household shared wallets."
+    },
+    "/walletInvites/{inviteCode}": {
+      "schema": { "$ref": "#/entities/WalletInvite" },
+      "description": "Secret invite code lookup for joining shared wallets."
+    },
+    "/sharedWallets/{walletId}/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/SharedExpense" },
+      "description": "Shared wallet expenses and settlement records."
+    }
+  }
+}

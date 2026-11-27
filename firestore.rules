@@ -1,0 +1,393 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: Default-Deny Catch-All
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- GLOBAL HARDENED HELPERS ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSupportedCurrency(code) {
+      return code in ['PKR', 'USD', 'INR', 'AED', 'GBP', 'EUR', 'SAR'];
+    }
+
+    // --- VALIDATION BLUEPRINTS ---
+    function isValidUserProfile(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+             (!('email' in data) || data.email == null || (data.email is string && data.email.size() <= 120)) &&
+             data.defaultCurrency is string && isSupportedCurrency(data.defaultCurrency) &&
+             data.language in ['EN', 'UR', 'PA'] &&
+             data.numberGrouping in ['STANDARD', 'SOUTH_ASIAN'] &&
+             data.whisperMode is bool &&
+             data.quoteNotificationsEnabled is bool &&
+             data.budgetAlertsEnabled is bool &&
+             data.streakDays is int && data.streakDays >= 0 && data.streakDays <= 36500 &&
+             (!('lastLoggedDay' in data) || data.lastLoggedDay == null || (data.lastLoggedDay is string && data.lastLoggedDay.size() <= 16)) &&
+             data.completedGoals is list && data.completedGoals.size() <= 20 &&
+             (data.completedGoals.size() == 0 || data.completedGoals[0] is string) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidExpense(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.amountMinor is int && data.amountMinor >= 0 && data.amountMinor <= 100000000000 &&
+             data.currency is string && isSupportedCurrency(data.currency) &&
+             data.fxRateToBase is number && data.fxRateToBase > 0 && data.fxRateToBase <= 100000 &&
+             data.amountBaseMinor is int && data.amountBaseMinor >= 0 && data.amountBaseMinor <= 100000000000 &&
+             data.merchant is string && data.merchant.size() >= 1 && data.merchant.size() <= 80 &&
+             data.category is string && data.category.size() >= 1 && data.category.size() <= 40 &&
+             data.source in ['VOICE', 'TEXT', 'RECEIPT', 'SMS'] &&
+             data.occurredAtMillis is int && data.occurredAtMillis >= 0 &&
+             data.needsReview is bool &&
+             data.recurring is bool &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 240)) &&
+             (!('rawText' in data) || (data.rawText is string && data.rawText.size() <= 500)) &&
+             (!('splitSummary' in data) || (data.splitSummary is string && data.splitSummary.size() <= 160)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCategoryBudget(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.category is string && data.category.size() >= 1 && data.category.size() <= 40 &&
+             data.limitBaseMinor is int && data.limitBaseMinor > 0 && data.limitBaseMinor <= 100000000000 &&
+             data.currency is string && isSupportedCurrency(data.currency) &&
+             data.rollover is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidMerchantRule(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.aliasNormalized is string && data.aliasNormalized.size() >= 1 && data.aliasNormalized.size() <= 80 &&
+             data.canonicalMerchant is string && data.canonicalMerchant.size() >= 1 && data.canonicalMerchant.size() <= 80 &&
+             data.category is string && data.category.size() >= 1 && data.category.size() <= 40 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSharedWallet(data) {
+      return data.ownerId is string && isValidId(data.ownerId) &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+             data.inviteCode is string && data.inviteCode.size() >= 6 && data.inviteCode.size() <= 16 &&
+             data.inviteCode.matches('^[a-zA-Z0-9_\\-]+$') &&
+             data.currency is string && isSupportedCurrency(data.currency) &&
+             data.monthlyBudgetMinor is int && data.monthlyBudgetMinor >= 0 && data.monthlyBudgetMinor <= 100000000000 &&
+             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 10 &&
+             data.memberUids[0] is string &&
+             data.memberLabels is list && data.memberLabels.size() >= 1 && data.memberLabels.size() <= 10 &&
+             data.memberLabels[0] is string &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSharedExpense(data) {
+      return data.walletId is string && isValidId(data.walletId) &&
+             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 10 &&
+             data.memberUids[0] is string &&
+             data.paidByUid is string && isValidId(data.paidByUid) &&
+             data.paidByLabel is string && data.paidByLabel.size() >= 1 && data.paidByLabel.size() <= 60 &&
+             data.amountMinor is int && data.amountMinor >= 0 && data.amountMinor <= 100000000000 &&
+             data.currency is string && isSupportedCurrency(data.currency) &&
+             data.merchant is string && data.merchant.size() >= 1 && data.merchant.size() <= 80 &&
+             data.category is string && data.category.size() >= 1 && data.category.size() <= 40 &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 240)) &&
+             data.splitType in ['EQUAL', 'PAYER_TREATS', 'REIMBURSE'] &&
+             data.settled is bool &&
+             data.occurredAtMillis is int && data.occurredAtMillis >= 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // --- USER PROFILE & PERSONAL SUBCOLLECTIONS ---
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if isSignedIn() && request.auth.uid == userId;
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().keys().hasAll([
+                         'userId', 'displayName', 'defaultCurrency', 'language',
+                         'numberGrouping', 'whisperMode', 'quoteNotificationsEnabled',
+                         'budgetAlertsEnabled', 'streakDays', 'completedGoals',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'displayName', 'email', 'defaultCurrency', 'language',
+                         'numberGrouping', 'whisperMode', 'quoteNotificationsEnabled',
+                         'budgetAlertsEnabled', 'streakDays', 'lastLoggedDay', 'completedGoals',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidUserProfile(incoming(), userId);
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       isValidUserProfile(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'displayName', 'email', 'defaultCurrency', 'language',
+                         'numberGrouping', 'whisperMode', 'quoteNotificationsEnabled',
+                         'budgetAlertsEnabled', 'streakDays', 'lastLoggedDay', 'completedGoals',
+                         'updatedAt'
+                       ]);
+
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+
+      match /expenses/{expenseId} {
+        allow list: if isSignedIn() && request.auth.uid == userId;
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(expenseId) && request.auth.uid == userId;
+
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(expenseId) &&
+                         request.auth.uid == userId &&
+                         incoming().keys().hasAll([
+                           'userId', 'amountMinor', 'currency', 'fxRateToBase',
+                           'amountBaseMinor', 'merchant', 'category', 'source',
+                           'occurredAtMillis', 'needsReview', 'recurring',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'amountMinor', 'currency', 'fxRateToBase',
+                           'amountBaseMinor', 'merchant', 'category', 'note', 'source',
+                           'rawText', 'occurredAtMillis', 'needsReview', 'recurring',
+                           'splitSummary', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidExpense(incoming(), userId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(expenseId) &&
+                         request.auth.uid == userId &&
+                         isValidExpense(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'amountMinor', 'currency', 'fxRateToBase', 'amountBaseMinor',
+                           'merchant', 'category', 'note', 'occurredAtMillis',
+                           'needsReview', 'recurring', 'splitSummary', 'updatedAt'
+                         ]);
+
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(expenseId) && request.auth.uid == userId;
+      }
+
+      match /budgets/{budgetId} {
+        allow list: if isSignedIn() && request.auth.uid == userId;
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(budgetId) && request.auth.uid == userId;
+
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(budgetId) &&
+                         request.auth.uid == userId &&
+                         incoming().keys().hasAll([
+                           'userId', 'category', 'limitBaseMinor', 'currency',
+                           'rollover', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'category', 'limitBaseMinor', 'currency',
+                           'rollover', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidCategoryBudget(incoming(), userId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(budgetId) &&
+                         request.auth.uid == userId &&
+                         isValidCategoryBudget(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'category', 'limitBaseMinor', 'currency', 'rollover', 'updatedAt'
+                         ]);
+
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(budgetId) && request.auth.uid == userId;
+      }
+
+      match /merchantRules/{ruleId} {
+        allow list: if isSignedIn() && request.auth.uid == userId;
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(ruleId) && request.auth.uid == userId;
+
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(ruleId) &&
+                         request.auth.uid == userId &&
+                         incoming().keys().hasAll([
+                           'userId', 'aliasNormalized', 'canonicalMerchant',
+                           'category', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'aliasNormalized', 'canonicalMerchant',
+                           'category', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidMerchantRule(incoming(), userId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(ruleId) &&
+                         request.auth.uid == userId &&
+                         isValidMerchantRule(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'aliasNormalized', 'canonicalMerchant', 'category', 'updatedAt'
+                         ]);
+
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(ruleId) && request.auth.uid == userId;
+      }
+    }
+
+    // --- SHARED WALLETS & INVITES ---
+    match /walletInvites/{inviteCode} {
+      allow get: if isSignedIn() && isValidId(inviteCode);
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       isValidId(inviteCode) &&
+                       incoming().keys().hasAll(['walletId', 'walletName', 'ownerId', 'createdAt']) &&
+                       incoming().keys().hasOnly(['walletId', 'walletName', 'ownerId', 'createdAt']) &&
+                       incoming().ownerId == request.auth.uid &&
+                       isValidId(incoming().walletId) &&
+                       incoming().walletName is string &&
+                       incoming().walletName.size() >= 1 &&
+                       incoming().walletName.size() <= 60 &&
+                       incoming().createdAt is timestamp &&
+                       incoming().createdAt <= request.time &&
+                       exists(/databases/$(database)/documents/sharedWallets/$(incoming().walletId)) &&
+                       get(/databases/$(database)/documents/sharedWallets/$(incoming().walletId)).data.ownerId == request.auth.uid;
+
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidId(inviteCode) && existing().ownerId == request.auth.uid;
+    }
+
+    match /sharedWallets/{walletId} {
+      allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+      allow get: if isSignedIn() && isValidId(walletId) && request.auth.uid in existing().memberUids;
+
+      allow create: if isSignedIn() &&
+                       isValidId(walletId) &&
+                       isValidSharedWallet(incoming()) &&
+                       incoming().ownerId == request.auth.uid &&
+                       request.auth.uid in incoming().memberUids &&
+                       incoming().keys().hasAll([
+                         'ownerId', 'name', 'inviteCode', 'currency',
+                         'monthlyBudgetMinor', 'memberUids', 'memberLabels',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'ownerId', 'name', 'inviteCode', 'currency',
+                         'monthlyBudgetMinor', 'memberUids', 'memberLabels',
+                         'createdAt', 'updatedAt'
+                       ]);
+
+      allow update: if isSignedIn() &&
+                       isValidId(walletId) &&
+                       isValidSharedWallet(incoming()) &&
+                       incoming().ownerId == existing().ownerId &&
+                       incoming().inviteCode == existing().inviteCode &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         (
+                           request.auth.uid == existing().ownerId &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'name', 'monthlyBudgetMinor', 'currency',
+                             'memberUids', 'memberLabels', 'updatedAt'
+                           ])
+                         ) ||
+                         (
+                           !(request.auth.uid in existing().memberUids) &&
+                           existing().memberUids.size() < 10 &&
+                           request.auth.uid in incoming().memberUids &&
+                           incoming().memberUids.hasAll(existing().memberUids) &&
+                           incoming().memberUids.size() == existing().memberUids.size() + 1 &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'memberUids', 'memberLabels', 'updatedAt'
+                           ])
+                         )
+                       );
+
+      allow delete: if isSignedIn() && isValidId(walletId) && request.auth.uid == existing().ownerId;
+
+      match /expenses/{expenseId} {
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+        allow get: if isSignedIn() && isValidId(walletId) && isValidId(expenseId) && request.auth.uid in existing().memberUids;
+
+        allow create: if isSignedIn() &&
+                         isValidId(walletId) &&
+                         isValidId(expenseId) &&
+                         isValidSharedExpense(incoming()) &&
+                         incoming().walletId == walletId &&
+                         incoming().paidByUid == request.auth.uid &&
+                         request.auth.uid in incoming().memberUids &&
+                         incoming().keys().hasAll([
+                           'walletId', 'memberUids', 'paidByUid', 'paidByLabel',
+                           'amountMinor', 'currency', 'merchant', 'category',
+                           'splitType', 'settled', 'occurredAtMillis',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'walletId', 'memberUids', 'paidByUid', 'paidByLabel',
+                           'amountMinor', 'currency', 'merchant', 'category', 'note',
+                           'splitType', 'settled', 'occurredAtMillis',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         exists(/databases/$(database)/documents/sharedWallets/$(walletId)) &&
+                         request.auth.uid in get(/databases/$(database)/documents/sharedWallets/$(walletId)).data.memberUids;
+
+        allow update: if isSignedIn() &&
+                         isValidId(walletId) &&
+                         isValidId(expenseId) &&
+                         isValidSharedExpense(incoming()) &&
+                         incoming().walletId == existing().walletId &&
+                         incoming().paidByUid == existing().paidByUid &&
+                         incoming().createdAt == existing().createdAt &&
+                         request.auth.uid in existing().memberUids &&
+                         (
+                           (
+                             request.auth.uid == existing().paidByUid &&
+                             incoming().diff(existing()).affectedKeys().hasOnly([
+                               'amountMinor', 'currency', 'merchant', 'category',
+                               'note', 'splitType', 'settled', 'occurredAtMillis', 'updatedAt'
+                             ])
+                           ) ||
+                           (
+                             incoming().diff(existing()).affectedKeys().hasOnly(['settled', 'updatedAt'])
+                           )
+                         );
+
+        allow delete: if isSignedIn() &&
+                         isValidId(walletId) &&
+                         isValidId(expenseId) &&
+                         (
+                           request.auth.uid == existing().paidByUid ||
+                           (
+                             exists(/databases/$(database)/documents/sharedWallets/$(walletId)) &&
+                             request.auth.uid == get(/databases/$(database)/documents/sharedWallets/$(walletId)).data.ownerId
+                           )
+                         );
+      }
+    }
+  }
+}

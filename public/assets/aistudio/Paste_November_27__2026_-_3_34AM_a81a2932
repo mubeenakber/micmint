@@ -1,0 +1,543 @@
+MicMint — Technical Architecture & Build Spec
+Nov 13, 2026 · @Mati Baloch
+MicMint is a voice-first expense tracker whose promise is to raise users' financial IQ: log spending in seconds by voice, text or receipt, then reflect on it through budgets, weekly reviews and a daily financial quote. This spec covers how to build it.
+Scope and assumptions
+Platforms: Android first (Pakistan is Android-dominant), iOS second, one codebase.
+Stack: React Native (confirmed). I recommend TypeScript end to end because AI coding tools are strongest there and types can be shared between app and backend.
+Data posture: local-first from day one, with no account needed. The phone's database is the source of truth; cloud backup and sync are opt-in, offered after the first meaningful entry and always in Settings, never forced.
+No forced bank connection. Bank SMS and notifications are optional inputs, not a dependency.
+Team: one to three developers working with an AI coding agent.
+Decisions made and what they change
+Decided: the app is React Native. If the current prototype is not React Native, carry over its screens and flows, not its code.
+Decided: local-only until the user opts in to backup (see Local-first storage and opt-in cloud backup).
+Decided, as I read your answer: both Roman Urdu ("do hazaar ka grocery") and Urdu script matter most, so both are first-class in the lexicon and each gets its own evaluation set.
+Decided: free users cost 0 USD a month in AI, so all free-tier parsing runs on the device. Cloud AI is a premium feature priced to cover its cost (see Free and premium parsing).
+Recommended tech stack
+Build with React Native (Expo) and TypeScript on the phone, Supabase (Postgres) in the cloud, and Claude Haiku turning speech into structured transactions for premium users only (free users are parsed on the device) — the same shape as before, with three changes made for building fast with an AI coding agent rather than by hand. Favor the option with the most public documentation and the fewest places two systems must agree, since that is what an agent gets right most reliably: the first working build skips encryption and a dedicated sync engine, the database tooling splits by what has stronger support on each side, and CI/CD and payments wait for a later milestone. Add each deferred piece back, as its own milestone, once the simpler version proves insufficient.
+Layer
+Recommendation
+Why
+Alternative
+Mobile app
+React Native + Expo (TypeScript), Expo Router
+One codebase, the most examples for an agent to work from, EAS builds need no local Xcode or Android Studio setup
+Flutter, if the prototype already uses it
+Native modules
+Expo modules / small Kotlin and Swift bridges
+Home-screen widget, lock-screen action, quick-settings tile, notification listener
+None; these are native either way
+Local database
+SQLite via expo-sqlite + Drizzle ORM
+Offline-first, typed schema, migrations, a well-documented pairing for an agent to follow
+WatermelonDB
+Database security
+Plain SQLite for the first build; add SQLCipher (or op-sqlite) once the core loop works
+SQLCipher needs a custom Expo dev client, not Expo Go — a native-build step worth adding after the product works, not before it
+Device-level encryption only, if that meets your privacy bar
+Sync, phase 1
+A sync queue table: local writes go to SQLite first, a background job pushes and pulls against Supabase
+Simple enough for an agent to implement correctly and for you to debug by reading the queue table
+—
+Sync, phase 2
+PowerSync, once two-way conflict handling across many devices is actually needed
+Purpose-built for SQLite-to-Postgres sync; worth the setup once the simple queue falls short
+A hand-written conflict resolver
+Backend
+Supabase: Postgres, Auth, Storage, Edge Functions, Row Level Security
+Managed; SQL migrations plus supabase gen types typescript for types, no second ORM on the cloud side
+Firebase, or self-hosted Postgres + Node
+Auth
+Supabase Auth: phone OTP, Google, Apple; anonymous local use first
+Phone OTP suits the target markets; no login wall before the first log
+Clerk
+Speech to text
+Free: on-device recognition or keyboard dictation. Premium: OpenAI's transcription API or Deepgram, called from an Edge Function
+A single well-documented REST call an agent can wire up directly
+whisper.cpp on-device, once offline accuracy needs it
+AI parsing
+Claude Haiku (claude-haiku-5-5) via the Anthropic API, called from an Edge Function, using tool use for JSON output
+Cheap, fast, strict schema output; handles multi-expense and split phrases
+A smaller on-device model for offline
+Receipt OCR
+On-device ML Kit text recognition, then LLM extraction for hard cases
+Cheap first pass, accurate fallback
+Dedicated OCR API
+Exchange rates
+A daily-rate API cached in Postgres and on device
+Offline conversion uses the last cached rate
+Self-maintained rate table
+Notifications
+Expo Notifications + FCM/APNs; local scheduled notifications for nudges
+Daily quote and budget alerts work without a server
+OneSignal
+Analytics and errors
+PostHog + Sentry
+Funnels, correction rate, crash reports
+Firebase Analytics
+Payments
+Deferred to a later milestone; RevenueCat when you add it
+Not needed until the free-tier limit is real
+Direct store billing
+CI/CD
+Deferred to a later milestone; GitHub Actions + EAS Build when you add it
+Pays off once there are contributors or beta testers; overhead with no payoff for a solo build
+Fastlane
+
+Pick a speech vendor only after a benchmark on 100 real recordings in Urdu, Punjabi and English — accuracy there decides retention more than any other choice in this table. Everything marked deferred or phase 1 above is a deliberate simplification, not a shortcut to redo later in a panic: build toward the deferred piece as its own later milestone, so the agent always has a known next step instead of a judgment call about when to introduce something harder.
+System architecture
+The phone does the work and the cloud is a helper: a failed connection never blocks a log.
+[embed: node/3488354c-b32a]
+Simple phrases are parsed and saved on the phone with no network. Hard cases go to the Edge Function, which checks the user's plan and limit before calling speech and language models, then returns structured transactions to the review screen. Sync is a background copy to Postgres and Storage, so the app keeps working offline.
+Voice and AI parsing pipeline
+Parse in two passes: a free rule-based parser on the device handles the easy majority and works offline, and an LLM handles the rest and returns a strict JSON schema.
+Capture. Tap, widget or lock-screen action starts recording. Show a live transcript and give a haptic buzz when done.
+Speech to text. Send audio to the cloud model when online. Offline, keep the audio in a local queue, or use on-device recognition for a draft. Delete audio after parsing unless the user opts in.
+Normalize text. Convert number words and shorthand before any model sees it: "do hazaar" to 2000, "2k" to 2000, "dhai sau" to 250, "Rs. 1,200" to 1200 PKR. Keep these as a maintained lookup table per language.
+Rule parse. If the text is one amount, one merchant or category, and no split words, save it directly with no model call.
+LLM parse. Otherwise call the model with the transcript, the user's default currency, their category list, recent merchants and the local date. Require a tool-use response with this shape: a list of transactions, each with amount, currency, merchant, category, date, note, split participants and a confidence score.
+Confirm. Show a two-second visual receipt: category, amount, remaining budget, and an undo button. Anything under the confidence threshold is flagged for one-tap review rather than blocked.
+Learn. Every correction writes a row to a corrections table that feeds the next parse.
+Hard cases and how the design handles them
+Case
+Handling
+"Burger 800, taxi 350, and 200 for water"
+The model returns three transactions; the UI shows them as one grouped card with a single undo
+"Twenty", "one and a half", "about forty bucks"
+The model returns an amount plus a needs_confirmation flag; the app asks one question when the default currency does not settle it
+"Split dinner 4,500 with Sara and Ahmed"
+Stored as one expense with participants and equal shares; maps to a settlement flow when shared wallets are on
+"McD", "Mcd", "McDonald's Gulberg"
+A merchant table with aliases; matching uses normalized text, then fuzzy match, then the model; the user's confirmation adds an alias
+Mixed English and Urdu
+The prompt includes examples in Roman Urdu and Urdu script; a test set of real phrases gates every prompt change
+Category learning
+Rules by merchant first, then by amount range and time of day, then the model; user corrections override all three
+
+Cost control. Free users cost 0 USD in AI: they never reach a cloud model, and the Edge Function rejects any AI call from a free account. For premium, use the cheapest model tier, cache the system prompt, send only the 20 most recent merchants and the category list, and skip the model when the rule parser is confident. Log tokens per parse (never the content) so the premium price can be checked against real cost.
+Quality metric. Track corrections per 100 transactions from day one. Build an evaluation set of 200 real phrases and run it automatically on every prompt or model change.
+Free and premium parsing
+Free users cost 0 USD a month in AI, so every free path runs on the device or uses a free platform feature, and the cloud model is a premium feature.
+Capability
+Free (on device)
+Premium (cloud)
+Text quick-add
+Rule parser and lexicon
+Same, plus the model for hard cases
+Voice to text
+On-device recognition or keyboard dictation
+Cloud transcription
+Parsing
+Number words, units, lexicon match, splitting on "aur", "and" and commas
+Model with tool use: multi-expense, split bills, ambiguous amounts
+Receipts
+ML Kit OCR plus a simple amount, date and merchant extractor; the user confirms
+OCR plus model extraction
+Category learning
+Local corrections table and merchant rules
+Same, with corrections passed to the model as examples
+Offline
+Full
+Capture works offline; model parsing waits for a connection
+
+Free voice options. I could not verify which Urdu and Punjabi (Shahmukhi, Gurmukhi) language packs each phone supports, so benchmark all four on your target phones before choosing.
+Android on-device recognition using downloadable language packs.
+iOS on-device speech recognition for the locales it supports.
+whisper.cpp through a React Native binding. Small models are weak in Urdu and Punjabi, and larger ones are heavy for low-end phones.
+Keyboard dictation: the user taps the mic on their own keyboard inside MicMint's text field. It costs nothing and the parser only ever sees text.
+Fallback if free voice is not accurate enough. Keep Urdu and English voice free, make Punjabi voice premium, and keep Punjabi text entry free. Decide after the benchmark.
+Both Urdu forms. Keep separate evaluation sets for Roman Urdu and Urdu script, each with 200 or more phrases, and report the correction rate for each.
+Premium margin. Log tokens and audio seconds per parse, never the content. Price premium from measured cost per active premium user in beta, and add a fair-use ceiling per month to protect margin.
+Local languages and vocabulary
+Supporting English, Urdu, Punjabi and Saraiki means the product's edge is a maintained local lexicon, not the speech model. Speech models will mishear local item names, so a vocabulary layer must correct and map them to one canonical item and category.
+What the problem looks like
+Many languages in one sentence: "do kilo aloo aur ek dozen kelay, 800 ka" mixes Urdu, English and numbers.
+Many scripts and spellings: the transcript can arrive in Urdu script, Gurmukhi, Devanagari or Roman letters, and Roman Urdu has no standard spelling ("gol gappay", "golgappe", "pani puri").
+Regional words for the same thing: Pakistani and Indian terms, and Punjabi or Saraiki names, can point to one item.
+Speech support is uneven: Urdu and Hindi are well covered by major speech services; Punjabi in Shahmukhi script and Saraiki are much weaker. Test every candidate engine on your own recordings before committing, and plan Saraiki as a later phase with native speakers.
+The lexicon: the core asset
+Build it as a versioned data set that ships to the phone, updates over the air, and grows from user corrections.
+Table
+Holds
+Example use
+lexicon_items
+Canonical id, English name, category, default unit, typical price band
+Item "potato" in category Groceries
+lexicon_variants
+Variant text, script, language, region, phonetic key
+"aloo", "alu", "آلو", "आलू" all map to potato
+lexicon_merchants
+Brand or shop names, aliases, default category, country
+Careem, Foodpanda, local kiryana stores
+lexicon_numbers
+Number and quantity words per language
+"dhai" 2.5, "derh" 1.5, "sawa" 1.25, "lakh", "crore"
+lexicon_units
+Unit words and conversions
+kilo, seer, pao, dozen, "adha kilo"
+user_variants
+Words this user said and corrected
+Learned personal spellings and shop names
+
+Seed coverage to build first (validated by native speakers)
+Area
+Starter examples to cover
+Groceries
+aata, chawal, daal, cheeni, ghee, doodh, dahi, aloo, pyaaz, tamatar, anda, kelay
+Street food and eating out
+samosa, pakora, chaat, gol gappay, nihari, haleem, chanay, paratha, lassi, chai, biryani, karahi
+Transport
+rickshaw, Careem, InDrive, Bykea, bus fare, petrol
+Bills and top-ups
+bijli ka bill, gas bill, load, Jazz, Zong, Easypaisa, JazzCash, internet
+Household services
+maasi, dhobi, nai, mistri, plumber, electrician, tuition fee
+Money habits
+committee (rotating savings group), udhaar, qarz, zakat, sadqa, eidi
+India-specific
+kirana, sabzi, auto, UPI, Swiggy, Zomato, tiffin, vada pav, dosa
+
+This list is a starting point I wrote, not a validated dictionary. Native speakers per language must review it, and Saraiki and Punjabi variants especially.
+How the parser uses it
+Bias the speech engine. Pass lexicon terms as vocabulary hints or a prompt where the engine supports it.
+Normalize the transcript. Convert every script to a Roman phonetic key, then replace number and unit words using the lexicon tables.
+Match. Look up merchants and items by exact variant, then phonetic key, then fuzzy match, all on the device.
+Retrieve for the model. Put the top candidate items and the user's own variants into the LLM prompt, with code-switched few-shot examples, and require the model to return a canonical lexicon_id plus confidence.
+Learn. A correction adds a row to user_variants. If many users make the same correction, send it to a review queue for the shared lexicon.
+Regional and currency handling
+Store the country and default currency (PKR or INR) per user, and show amounts in lakh and crore grouping when the locale expects it.
+Resolve ambiguous amounts with that default: "do hazaar" is 2000 in the user's currency, not a question.
+Let the user choose their display language for categories and item names; the stored value is always the canonical id.
+Collecting real data
+Record opt-in voice samples with consent, labelled by language, accent and city (for example Lahore, Karachi, Multan, Faisalabad, and Indian Punjab).
+Build a separate evaluation set per language, with at least 200 phrases each, and track corrections per 100 transactions for each one separately.
+If a speech engine stays weak after vocabulary biasing, fine-tune an open Whisper-class model on the consented recordings and host it, but only after the lexicon approach has been measured.
+Milestone change: add a lexicon milestone before the cloud parse milestone. Its exit check: the 200-phrase set for Urdu and for Punjabi each reaches the target correction rate with the lexicon enabled, and beats the same run without it.
+Launch scope (decided): English, Urdu and Punjabi at launch. Punjabi covers Shahmukhi (Pakistan) and Gurmukhi (India). Saraiki is a later phase, after the Urdu and Punjabi evaluation sets reach target. Build Punjabi Shahmukhi first, since the Pakistani market is the primary launch segment. Gurmukhi is a second pass on the same lexicon structure, with its own speech evaluation.
+Launch exit checks per language: the 200-phrase evaluation set for English, Urdu and Punjabi each reaches the target correction rate with the lexicon enabled, and beats the same run without it. Saraiki items are not in the launch lexicon; they are added only in the later phase.
+Data storage
+Store data in two places: SQLite on the phone as the source of truth, and Postgres on Supabase for sync, backup and shared wallets. Start unencrypted locally and add SQLCipher once the core loop works; start with a simple sync queue and move to PowerSync only if conflict handling across devices becomes a real problem (the stack section above explains both). Claude can write and run everything needed to create both, but the cloud database lives in your own Supabase account, not inside Claude — nothing here stores your users' data for you.
+Where each kind of data lives
+Data
+Location
+Notes
+Transactions, budgets, categories, merchants
+Phone (SQLite) and Postgres
+Phone is authoritative while offline; sync merges changes
+Audio recordings
+Phone only, deleted after parsing
+Kept only if the user opts in
+Receipt images
+Phone, then a private Supabase Storage bucket
+Access through short-lived signed URLs
+Correction history
+Phone and Postgres
+Used to personalize parsing
+Exchange-rate cache
+Phone and Postgres
+Last known rate is used offline
+Shared wallet data
+Postgres, synced to members' phones
+Protected by row-level security
+Users who never sign in
+Phone only
+Full app works with no account
+
+Core tables
+Table
+Key fields
+users
+id, default_currency, locale, plan
+wallets
+id, name, type (personal or shared), owner_id
+wallet_members
+wallet_id, user_id, role
+transactions
+id, wallet_id, amount_minor, currency, fx_rate, merchant_id, category_id, occurred_at, source (voice, text, receipt, sms), confidence, raw_text, group_id, deleted_at
+transaction_splits
+transaction_id, participant, share_minor, settled
+categories
+id, wallet_id, name, parent_id
+merchants and merchant_aliases
+canonical name, default category, alias text
+budgets
+wallet_id, category_id, period, limit_minor, rollover
+corrections
+transaction_id, field, old_value, new_value, created_at
+receipts
+id, transaction_id, storage_path, ocr_json
+recurring_rules
+merchant_id, amount, cadence, next_due
+
+Rules that prevent painful bugs later: store money as integers in minor units (never floats); use UUIDs generated on the device so offline inserts never collide; mark deletions with deleted_at so sync can propagate them; keep updated_at on every row.
+Sync. The device writes to SQLite first, and the sync engine uploads changes in the background and pulls others' changes. Conflicts are resolved per field with last-write-wins, except for budgets and splits, where the app asks the user. Test this path with airplane mode, two devices and clock drift before launch.
+Can Claude create the database?
+Yes, as code. Claude Code or Codex can write the Drizzle schema, the SQL migrations, row-level security policies, seed data and sync rules, and can run a local Postgres or SQLite to test them.
+Yes, in your cloud account, with your credentials. With the Supabase CLI or a Supabase connector set up on your machine, Claude Code can apply migrations to a Supabase project you created. You own the project, keys and billing.
+No, Claude is not your database. The Claude API does not store your users' data for you, and a Claude chat is not a place to keep it. Keep API keys in Edge Function secrets, never in the app.
+In this chat specifically, I retested on 2026-11-18: package registries (npm, PyPI) did not resolve and supabase.com was refused by the sandbox proxy, so I could not install packages or reach a live Supabase project. I wrote the schema and validated it against a local Postgres 16 instead.
+Local-first storage and opt-in cloud backup
+MicMint works fully with no account and no network from the first launch; cloud backup is a clear, optional step offered after the user has something worth keeping.
+When to offer it
+After the first meaningful item, defined as the 10th saved entry across at least 3 days, or the first budget set, or the first receipt attached. Show one dismissible card on the home screen, not a blocking dialog.
+If dismissed, show it again at most twice, at least 14 days apart, then only in Settings.
+Always in Settings under "Back up & sync across devices", with the same explanation and a switch.
+What the explanation screen says
+Question
+Answer shown to the user
+What is backed up
+Entries, categories, budgets, merchant names and your corrections. Receipt photos only if you switch that on.
+What is not
+Voice recordings (deleted after parsing), app settings tied to this phone
+Who can see it
+Only you, plus people you add to a shared wallet
+How to turn it off
+One switch in Settings. Your data stays on this phone. You can also delete the cloud copy.
+
+How it works
+Turning it on asks the user to sign in with phone OTP, Google or Apple, then records consent with a version and timestamp.
+Rows created before sign-in have no owner. The first sync assigns the new account as owner and uploads them with a progress screen. The phone stays the source of truth.
+Later changes go through the sync queue in the background.
+Turning it off stops the queue and keeps local data. A second choice offers to delete the cloud copy; deleting the account removes cloud rows and files.
+Local-only users can export a CSV or JSON file from Settings, because a lost phone would otherwise lose everything.
+Decided: the database and receipt photos are excluded from operating system backups until the user turns on backup in MicMint.
+Android: turn off Android Auto Backup for the app, or add backup rules that exclude the database and receipt folders. This is fixed when the app is built, so it cannot be switched on later by a setting.
+iOS: mark the database file and the receipt folder as excluded from backup. This needs a small native step in an Expo app; check it against your Expo version.
+What "enable backup" means: because those exclusions are fixed, enabling backup in Settings turns on MicMint's own cloud backup, not the phone's. I assumed this. An optional "also include in phone backup" switch would mean moving the database file at runtime; I recommend against it.
+Sign-in tokens: keep them in secure storage and check that they are not carried to a new phone.
+The trade-off: a user who changes phones without cloud backup or an export loses their data. Say so on the backup card and the export screen.
+Test it: run a real backup and restore on an Android and an iOS test phone, and confirm the database and receipts are absent afterwards. Add this to the hardening milestone.
+Scaling path
+Start simple and name the trigger for each upgrade, so growth never forces a rewrite.
+Concern
+Day one
+Upgrade when
+App structure
+Expo and TypeScript monorepo with a shared core package for money math, parser and types
+A web dashboard or admin app is added; both reuse the core package
+State and data
+Zustand for screen state, SQLite through Drizzle for data, TanStack Query for cloud calls
+No change expected
+Long lists
+FlashList for transaction history with SQL pagination
+Not needed earlier
+Languages and layout
+i18next; right-to-left layout for Urdu and Shahmukhi, left-to-right for Gurmukhi and English; a Nastaliq-style Urdu font
+A new language is added by adding locale files and lexicon rows
+Backend
+Supabase Postgres, Auth, Storage, Edge Functions
+Connection pooling and read replicas as load grows; partition the transactions table by time; check your plan's limits
+AI parsing
+Edge Function calling the model
+Edge Function limits or latency bite: move parsing to a separate service behind a queue
+Sync
+Outbox queue
+Conflicts across many devices become real: adopt PowerSync or similar
+Lexicon delivery
+Versioned JSON files in Storage, updated over the air
+Per-language bundles on a CDN
+Releases
+EAS builds, with over-the-air updates for JavaScript fixes
+Staged rollouts and a beta channel
+Flags and measurement
+PostHog flags and events
+Same tool, more experiments
+Security
+Row-level security with tests
+Add SQLCipher and a penetration test before a wide launch
+
+Feature implementation notes
+Each launch-critical feature maps to a concrete technical approach. Items marked Risk need a decision before building.
+Feature
+How to build it
+Risk
+Edit and correction loop
+Swipe actions and bottom sheet; every edit writes a corrections row and can add a merchant alias or a category rule
+Low
+Budgets and safe-to-spend
+Computed from SQLite on every save; thresholds at 70%, 90% and 100% fire local notifications
+Low
+Multi-currency
+Store original amount and currency plus the fx_rate at entry time; show totals in the default currency using cached rates
+Medium: rate source and offline staleness
+Offline capture
+Local queue for audio and text, retry with backoff, visible "waiting to sync" badge
+Medium: needs device testing on poor networks
+Receipt capture
+Camera, then ML Kit OCR, then LLM extraction, then match to an existing voice entry by amount, date and merchant
+Medium: matching rules need real receipts
+Shared wallets
+wallet_members with roles; row-level security so members see only their wallets; settlement ledger from transaction_splits
+Medium: security review required
+Bank SMS and notifications
+Android only. Parse bank templates with regex per bank, then LLM fallback
+Risk: Google Play restricts SMS permissions heavily. Confirm policy eligibility first; fallbacks are the notification listener, a share-sheet action, or pasting the message
+Weekly review
+Scheduled local notification; summary computed on device; optional LLM line for one insight
+Low
+Recurring-payment detection
+Nightly local job groups by merchant and amount; proposes a rule for user approval
+Low
+Daily financial quote
+Bundled list of quotes, chosen by date, delivered as a local notification with a deep link to the quote screen
+Low
+Capture triggers
+Home-screen widget, lock-screen action and Android quick-settings tile via native modules; iOS shortcut and Back Tap through App Intents
+Medium: native code on both platforms
+Public-space privacy
+Whisper mode with a text fallback, haptic confirmation, and audio never leaving the device when the user chooses local-only
+Medium: on-device speech quality varies
+Export
+CSV and PDF generated on device; no server needed
+Low
+
+Build in this order, because each step is usable on its own: voice or text capture with save, edit loop, budgets, offline queue, sync and accounts, receipts, multi-currency, shared wallets, SMS parsing.
+MicMint product layer: habit loops, quotes and plan limits
+The branding notes define MicMint's retention engine as capture, confirm, reflect. Voice is the fastest way in, but reliable parsing, one-tap correction, budgets and a weekly review keep users coming back. This section turns those notes into build items; pricing and go-to-market are left out.
+Financial quote of the day
+Ship a bundled list of quotes in the app, one per calendar day, chosen by date, so it works offline and costs nothing per user.
+Deliver it as a local scheduled notification at a time the user picks. Tapping the notification, or the Read quote button inside it, opens the quote screen by deep link.
+Store quotes in a quotes table with language, text and source, and let the lexicon pipeline translate them into Urdu and Punjabi later. Only use quotes you have the right to publish, or write original ones.
+Add a setting to turn the notification off and a quiet-hours window.
+Habit loop mechanics
+Behavior
+How to build it
+Data needed
+Capture triggers
+Home-screen widget, lock-screen action, Android quick-settings tile, iOS Back Tap and share-sheet via App Intents
+Native modules, no server
+Two-second confirmation
+Visual receipt after each save: category, amount, remaining budget, undo
+Budget totals from local SQLite
+Daily closing nudge
+Local notification only when needs_review rows exist: "You have 2 unreviewed expenses. 20 seconds to finish today?"
+transactions.needs_review flag
+Weekly review
+Sunday or payday local notification; top categories, change versus last week, one anomaly, one suggested action, computed on device
+8 weeks of local history
+Budget guardrails
+Alerts at 70%, 90% and 100% of a category budget, with the days left in the message
+budgets, transactions
+Forgiving streak
+Count a day as logged if any entry exists; allow one missed day per week before the streak resets
+daily_log view over transactions
+Progressive goals
+A small goal ladder: log 5 expenses, open the weekly summary, set one category budget
+user_goals table with state
+Milestone badges
+Awarded for real events: first full week logged, three receipts reconciled, a recurring subscription found
+badges table, event-driven rules
+Win-back
+After three quiet days, send a non-guilt "Catch up in 30 seconds" notification with likely pre-filled entries from recent patterns
+Local pattern query; no location needed by default
+Optional shared accountability
+Partner summaries and shared-wallet progress inside the household wallet
+Shared wallet tables from the storage section
+
+Cap notifications per day and let users switch each type off separately. Fewer, useful nudges beat many.
+Plan limits must be enforced on the server
+The branding notes allow 25 to 30 AI logs a month on the free tier, but the later decision is 0 USD of AI per free user, so free users get no cloud AI. They get unlimited text and on-device voice parsing, and any monthly cap applies to premium fair use. Please confirm this change to the free tier. The paid tiers add unlimited parsing, multi-expense parsing, receipt OCR, custom categories, advanced reports, multi-currency, offline sync, exports and shared wallets.
+Gate
+Where it is enforced
+Monthly AI parse count
+Edge Function counts parses per user and month in Postgres, and returns a clear "limit reached" result; the app never decides
+Receipt OCR, multi-expense parsing
+Edge Function checks the user's plan before calling the model
+Shared wallets
+Row-level security and wallet_members policies; a free user cannot create a shared wallet
+Exports, advanced reports
+Checked at the point of use against the plan stored server-side
+
+A user must never be able to change their own plan from the app; the starter repo's tests already cover that case. Do not show the paywall before the first 10 to 20 successful logs.
+Launch metrics to instrument from day one
+Send these as PostHog events, with no transaction content in them: time to first voice log (target under 60 seconds), day-1 voice log completion, share of entries saved without correction, correction rate per 100 transactions per language, day-7 retention, weekly review open rate, and free-to-paid conversion after the 20th to 30th successful log. The correction rate is the true product-quality metric and gates every prompt or model change.
+Security and privacy
+Financial data is sensitive, and "no forced bank connection, clear data control" is a product promise, so these controls are launch requirements.
+On device: SQLite encrypted with SQLCipher, key held in the Android Keystore or iOS Keychain; optional biometric lock on app open.
+In transit and at rest: TLS everywhere; Supabase encrypts at rest. Consider end-to-end encryption for shared wallets later, and weigh it against server-side features.
+Access control: Row-level security on every table, tested with automated policy tests. No table is readable without a policy.
+AI processing disclosure: Tell users plainly that transcripts and receipt text go to a cloud model, what is sent, and that it is not stored by the app. Send the minimum: no name, phone number or account numbers. Check the AI provider's current data-retention and training terms before launch.
+Keys: The Anthropic and speech API keys live only in Edge Function secrets. The app calls your function, which checks the user's plan and rate limit before calling the model.
+Abuse limits: Per-user and per-device rate limits, plus a hard monthly cap on free parses, enforced server-side.
+Audio and receipts: Audio deleted after parsing by default; receipts in a private bucket with signed URLs.
+User rights: In-app export of all data and full account deletion that removes cloud rows and files.
+Region and compliance: Choose a nearby Supabase region (for example Mumbai or Singapore) for latency. Confirm applicable data-protection rules for your launch markets with a lawyer; I am not giving legal advice here.
+Store compliance: Google Play and App Store both have strict rules for SMS access, microphone use and financial apps. Write the privacy policy and data-safety forms from this section.
+Build plan with Claude Code or Codex
+Build in a single monorepo with a written spec, strict tests and small milestones, so the coding agent always has a checkable target.
+Suggested repository layout
+micmint/
+  CLAUDE.md            # rules for the agent (Codex reads AGENTS.md; keep both)
+  apps/mobile/         # Expo app (screens, hooks, native modules)
+  packages/core/       # shared money math, parser, category rules, types
+  packages/db/         # Drizzle schema, migrations, sync rules
+  supabase/            # config, migrations, RLS policies, Edge Functions
+  evals/               # 200+ phrase test set for voice parsing
+  docs/                # this spec, decisions, privacy policy source
+What to put in CLAUDE.md or AGENTS.md: the stack and folder map; money is integer minor units; UUIDs are created on device; every table needs an RLS policy and a test; no API keys in the app; the commands to run tests, lint, type-check and the parser evals; and "never change the schema without a migration".
+Working method
+Give the agent one milestone at a time, with this spec attached and a clear exit check.
+Ask for a plan first, review it, then let it implement.
+Require tests with each change: unit tests for the parser and money math, policy tests for RLS, and end-to-end tests for capture, edit and sync.
+Run the parser evals on every change to prompts or models and block merges when the correction rate worsens.
+Review all auth, RLS, payment and encryption code yourself or with a security reviewer; do not accept it unreviewed.
+Milestones
+#
+Milestone
+Exit check
+1
+Local app: voice or text capture, rule parser, SQLite, edit loop
+20 spoken phrases save correctly with no network
+2
+Cloud parse: Edge Function, LLM parsing, multi-expense, merchant aliases
+Eval set meets the target correction rate
+3
+Budgets, safe-to-spend, notifications, weekly review
+Alerts fire at 70%, 90% and 100% in tests
+4
+Accounts and sync: Supabase Auth, PowerSync, offline queue
+Two devices converge after airplane-mode edits
+5
+Receipts and multi-currency
+Receipt matches a voice entry; offline conversion works
+6
+Shared wallets and settlement
+Policy tests prove members cannot read other wallets
+7
+Hardening: encryption, rate limits, crash reporting, store forms
+Beta build passes the store review checklist
+8
+Paid tiers: RevenueCat and server-side limits
+Free caps enforced even with a modified app
+
+Environments: local (Supabase CLI with Docker), staging project, production project. Migrations go through GitHub Actions only.
+Running costs to plan for (approximate, verify current pricing): Supabase Pro starts around 25 USD a month, Apple Developer is about 99 USD a year, Google Play is a one-time 25 USD fee, and AI spend is per parse, so measure cost per active user in beta before setting free-tier limits.
+Starter repo: what is built and tested
+A starter repo now exists (zip delivered in chat). Only the items marked tested were actually run.
+Item
+What it covers
+Status
+supabase/migrations/…_init.sql
+19 tables, row-level security, server-side parse cap
+Applied to Postgres 16
+supabase/tests/rls_test.sql
+17 access checks: outsiders, viewers, forged creator, plan self-upgrade, lexicon writes, parse cap
+17 of 17 pass
+packages/core/amount.ts
+Amounts in Roman Urdu and Punjabi, Urdu, Shahmukhi, Gurmukhi and English; 2k; Rs. 1,200; skips quantities like "do kilo"
+10 tests pass
+packages/db/schema.ts
+On-device SQLite schema, sync queue, pending audio
+Written, not type-checked
+lexicon/*.csv
+About 130 item variants, 65 number words, units, 17 merchants
+Unreviewed; needs native speakers
+evals/phrases.seed.jsonl
+27 phrases (10 English, 12 Urdu, 5 Punjabi)
+Seed; target is 200+ per language
+CLAUDE.md / AGENTS.md
+Rules and commands for the coding agent
+Ready
+
+Bug found by testing: a column-level revoke did not stop users from upgrading their own plan, because Supabase grants table-wide access by default. The migration now revokes the table grant and re-grants only the safe columns.
+Not built yet: the mobile app, Edge Functions, and the lexicon import script.
+

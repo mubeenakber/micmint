@@ -1,0 +1,44 @@
+package com.example
+
+import com.example.audio.VoiceRecorderManager
+import com.example.model.SupportedCurrency
+import com.example.parser.LocalLexiconParser
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class VoiceAiParsingTest {
+
+    @Test
+    fun detectsComplexMultilingualVoiceTranscriptsForAiRouting() {
+        val transcript = "Split dinner 4500 with Sara"
+        assertTrue(LocalLexiconParser.isComplexPhrase(transcript))
+        val drafts = LocalLexiconParser.parse(transcript, SupportedCurrency.PKR)
+        assertEquals(1, drafts.size)
+        assertEquals(450_000L, drafts[0].amountMinor)
+        assertTrue(drafts[0].splitSummary != null)
+    }
+
+    @Test
+    fun parsesUsdVoiceTranscriptAndConvertsToBaseCurrency() {
+        val drafts = LocalLexiconParser.parse(
+            "Spent $14 on burger at McDonald's",
+            SupportedCurrency.PKR
+        )
+        assertEquals(1, drafts.size)
+        assertEquals(SupportedCurrency.USD, drafts[0].currency)
+        assertEquals(1400L, drafts[0].amountMinor)
+        assertEquals("Dining", drafts[0].category)
+    }
+
+    @Test
+    fun buildsValidRiffWavHeaderForRecordedPcm() {
+        val pcm = ByteArray(3200) { 1 }
+        val wav = VoiceRecorderManager.buildWavBytes(pcm, 16_000)
+        assertEquals(44 + pcm.size, wav.size)
+        assertEquals("RIFF", String(wav, 0, 4, Charsets.US_ASCII))
+        assertEquals("WAVE", String(wav, 8, 4, Charsets.US_ASCII))
+        assertEquals("fmt ", String(wav, 12, 4, Charsets.US_ASCII))
+        assertEquals("data", String(wav, 36, 4, Charsets.US_ASCII))
+    }
+}
