@@ -15,6 +15,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import com.example.model.AppLanguage
+import java.util.Locale
 
 private const val TAG = "SpeechRecognizerCtrl"
 
@@ -61,6 +62,19 @@ class SpeechRecognizerController(
         language: AppLanguage,
         callbacks: SpeechRecognizerCallbacks
     ) {
+        val preferredLocale = resolveSpeechLocale(language, resolveDeviceDefaultLocale())
+        startListeningWithLocale(
+            localeTag = preferredLocale,
+            usedDeviceDefaultFallback = preferredLocale.equals(resolveDeviceDefaultLocale(), ignoreCase = true),
+            callbacks = callbacks
+        )
+    }
+
+    private fun startListeningWithLocale(
+        localeTag: String,
+        usedDeviceDefaultFallback: Boolean,
+        callbacks: SpeechRecognizerCallbacks
+    ) {
         runOnMainThread {
             if (activity.isFinishing || activity.isDestroyed) {
                 callbacks.onError("Voice recognition cannot start while the screen is closing.")
@@ -78,6 +92,7 @@ class SpeechRecognizerController(
             // Release any previous recognizer instance cleanly before creating a new one
             destroyRecognizerInternal()
 
+            // Always bind to Android's device-default RecognitionService
             val recognizer = try {
                 SpeechRecognizer.createSpeechRecognizer(activity)
             } catch (t: Throwable) {
@@ -125,6 +140,22 @@ class SpeechRecognizerController(
                             partial.isNotEmpty()
                         ) {
                             cb.onFinalTranscript(partial)
+                        } else if ((error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ||
+                                    error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE) &&
+                            partial.isNotEmpty()
+                        ) {
+                            cb.onFinalTranscript(partial)
+                        } else if ((error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ||
+                                    error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE) &&
+                            !usedDeviceDefaultFallback
+                        ) {
+                            val deviceLocale = resolveDeviceDefaultLocale()
+                            Log.w(TAG, "Locale $localeTag unsupported ($error); retrying with device default $deviceLocale")
+                            startListeningWithLocale(
+                                localeTag = deviceLocale,
+                                usedDeviceDefaultFallback = true,
+                                callbacks = cb
+                            )
                         } else {
                             cb.onError(mapErrorMessage(error))
                         }
@@ -165,7 +196,8 @@ class SpeechRecognizerController(
 
                 val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, language.speechLocale)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, localeTag)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, localeTag)
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
                 }
@@ -241,6 +273,14 @@ class SpeechRecognizerController(
     }
 
     companion object {
+        internal fun resolveDeviceDefaultLocale(): String =
+            Locale.getDefault().toLanguageTag().ifBlank { "en-US" }
+
+        internal fun resolveSpeechLocale(
+            language: AppLanguage,
+            deviceDefaultTag: String = resolveDeviceDefaultLocale()
+        ): String = language.speechLocale.ifBlank { deviceDefaultTag.ifBlank { "en-US" } }
+
         internal fun normalizeRmsDb(rmsdB: Float): Float {
             if (rmsdB.isNaN() || rmsdB.isInfinite()) return 0.1f
             // Typical Android SpeechRecognizer rmsdB range is roughly -2f..10f

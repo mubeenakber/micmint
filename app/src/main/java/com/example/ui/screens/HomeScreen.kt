@@ -675,7 +675,7 @@ fun HomeScreen(
                                     strokeWidth = 2.dp
                                 )
                                 Text(
-                                    text = "Transcribing voice note in background — keep logging anytime",
+                                    text = "Parsing voice transcript with Firebase AI — keep logging anytime",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer
                                 )

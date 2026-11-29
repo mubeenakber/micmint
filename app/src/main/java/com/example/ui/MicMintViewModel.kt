@@ -60,6 +60,7 @@ import java.util.Locale
 import kotlin.math.abs
 
 private const val TAG = "MicMintViewModel"
+private const val MAX_VOICE_CAPTURE_SECONDS = 60
 
 sealed interface DataState<out T> {
     data object Loading : DataState<Nothing>
@@ -376,55 +377,6 @@ class MicMintViewModel(
         }
     }
 
-    private suspend fun beginRecorderSession(
-        language: AppLanguage,
-        onStartExternalSpeech: ((AppLanguage) -> Boolean)?
-    ) {
-        val startRes = try {
-            voiceRecorder.startRecording()
-        } catch (t: Throwable) {
-            Log.e(TAG, "Unexpected error starting voice recording", t)
-            Result.failure(IllegalStateException(t.localizedMessage ?: "Could not start microphone recording.", t))
-        }
-        if (startRes.isFailure) {
-            val err = startRes.exceptionOrNull()
-            if (err !is SecurityException &&
-                onStartExternalSpeech != null &&
-                onStartExternalSpeech(language)
-            ) {
-                beginExternalSpeechTicker()
-                return
-            }
-            _voiceState.value = VoiceCaptureState.Error(
-                err?.message ?: "Could not start microphone recording."
-            )
-            return
-        }
-
-        usingExternalSpeechRecognizer = false
-        val initialBars = List(24) { 0.1f }
-        _voiceState.value = VoiceCaptureState.Recording(elapsedSeconds = 0, amplitudeHistory = initialBars)
-
-        recordingTickerJob?.cancel()
-        recordingTickerJob = viewModelScope.launch {
-            val startMs = System.currentTimeMillis()
-            while (isActive && voiceRecorder.isRecording) {
-                delay(80L)
-                val elapsedSec = ((System.currentTimeMillis() - startMs) / 1000L).toInt()
-                val amp = voiceRecorder.readNormalizedAmplitude()
-                val currentBars = (_voiceState.value as? VoiceCaptureState.Recording)?.amplitudeHistory ?: initialBars
-                _voiceState.value = VoiceCaptureState.Recording(
-                    elapsedSeconds = elapsedSec,
-                    amplitudeHistory = (currentBars.drop(1) + amp)
-                )
-                if (elapsedSec >= 60) {
-                    stopVoiceRecordingAndParse()
-                    break
-                }
-            }
-        }
-    }
-
     private fun beginExternalSpeechTicker() {
         usingExternalSpeechRecognizer = true
         externalSpeechAmplitude = 0.1f
@@ -437,13 +389,14 @@ class MicMintViewModel(
             while (isActive && usingExternalSpeechRecognizer) {
                 delay(80L)
                 val elapsedSec = ((System.currentTimeMillis() - startMs) / 1000L).toInt()
+                    .coerceAtMost(MAX_VOICE_CAPTURE_SECONDS)
                 val amp = externalSpeechAmplitude
                 val currentBars = (_voiceState.value as? VoiceCaptureState.Recording)?.amplitudeHistory ?: initialBars
                 _voiceState.value = VoiceCaptureState.Recording(
                     elapsedSeconds = elapsedSec,
                     amplitudeHistory = (currentBars.drop(1) + amp)
                 )
-                if (elapsedSec >= 60) {
+                if (elapsedSec >= MAX_VOICE_CAPTURE_SECONDS) {
                     stopVoiceRecordingAndParse()
                     break
                 }
@@ -517,97 +470,9 @@ class MicMintViewModel(
                     )
                 }
             }
-            return
-        }
-
-        val ui = (dashboardState.value as? DataState.Success)?.data
-        if (ui == null) {
-            voiceRecorder.cancelRecording()
+        } else {
             _voiceState.value = VoiceCaptureState.Idle
-            return
         }
-
-        val baseCurrency = SupportedCurrency.fromCode(ui.profile.defaultCurrency)
-        val language = AppLanguage.fromCode(ui.profile.language)
-
-        // Immediately return the capture dock to Idle so the user never waits
-        _voiceState.value = VoiceCaptureState.Idle
-        _backgroundVoiceCount.value += 1
-
-        val finalizeJob = viewModelScope.launch {
-            val audioResult = withContext(Dispatchers.IO) {
-                voiceRecorder.stopAndReadAudio()
-            }
-            val recorded = audioResult.getOrElse { err ->
-                _backgroundVoiceCount.value = (_backgroundVoiceCount.value - 1).coerceAtLeast(0)
-                _voiceState.value = VoiceCaptureState.Error(
-                    err.message ?: "Failed to capture audio from microphone."
-                )
-                return@launch
-            }
-
-            if (!ui.isOnline) {
-                _backgroundVoiceCount.value = (_backgroundVoiceCount.value - 1).coerceAtLeast(0)
-                _voiceState.value = VoiceCaptureState.Error(
-                    "You went offline. Type your note below to log with MicMint's offline lexicon."
-                )
-                return@launch
-            }
-
-            // Launch AI transcription/parsing independently from audio finalization
-            viewModelScope.launch {
-                try {
-                    val aiResult = aiService.transcribeAndParseVoiceAudio(
-                        audioBytes = recorded.bytes,
-                        mimeType = recorded.mimeType,
-                        defaultCurrency = baseCurrency,
-                        language = language,
-                        learnedRules = ui.merchantRules
-                    )
-
-                    aiResult.onSuccess { parsed ->
-                        val transcript = parsed.transcript.trim()
-                        val effectiveDrafts = if (parsed.drafts.isNotEmpty()) {
-                            parsed.drafts
-                        } else if (transcript.isNotEmpty()) {
-                            LocalLexiconParser.parse(transcript, baseCurrency, ui.merchantRules)
-                                .filter { it.amountMinor > 0L }
-                        } else {
-                            emptyList()
-                        }
-                        if (effectiveDrafts.isEmpty()) {
-                            if (transcript.isNotEmpty()) {
-                                _prefilledTranscript.value = transcript
-                                _voiceState.value = VoiceCaptureState.Error(
-                                    "Heard \"$transcript\" — no amount detected. Edit the note below and tap Send."
-                                )
-                            } else {
-                                _voiceState.value = VoiceCaptureState.Error(
-                                    "No speech detected in recording. Tap the mic and speak clearly."
-                                )
-                            }
-                            return@onSuccess
-                        }
-
-                        val latestUi = (dashboardState.value as? DataState.Success)?.data ?: ui
-                        saveDraftsToFirestore(
-                            drafts = effectiveDrafts,
-                            source = ExpenseSource.VOICE,
-                            rawText = transcript.ifEmpty { "Voice note" },
-                            ui = latestUi,
-                            transcript = transcript.takeIf { it.isNotEmpty() }
-                        )
-                    }.onFailure { err ->
-                        _voiceState.value = VoiceCaptureState.Error(
-                            err.message ?: "Firebase AI failed to process voice note."
-                        )
-                    }
-                } finally {
-                    _backgroundVoiceCount.value = (_backgroundVoiceCount.value - 1).coerceAtLeast(0)
-                }
-            }
-        }
-        audioStopJob = finalizeJob
     }
 
     fun submitVoiceOrTextCapture(
@@ -669,16 +534,23 @@ class MicMintViewModel(
                             language = language,
                             learnedRules = ui.merchantRules
                         )
+                        val aiFailure = aiResult.exceptionOrNull()
                         val drafts = aiResult.getOrElse { err ->
-                            Log.w(TAG, "AI fallback failed: ${err.message}")
+                            Log.e(TAG, "Firebase AI expense parsing failed", err)
                             emptyList()
                         }
                         if (drafts.isEmpty()) {
                             if (source == ExpenseSource.VOICE) {
                                 _prefilledTranscript.value = trimmed
-                                _statusMessage.value = "Heard \"$trimmed\" — add an amount below and tap Send."
+                                val detail = aiFailure?.localizedMessage
+                                _statusMessage.value = if (!detail.isNullOrBlank()) {
+                                    "Heard \"$trimmed\" — AI parse error ($detail). Add amount below and tap Send."
+                                } else {
+                                    "Heard \"$trimmed\" — add an amount below and tap Send."
+                                }
                             } else {
-                                _statusMessage.value = "Couldn't detect an amount. Try e.g. 'Chai 150' or '2k grocery'."
+                                _statusMessage.value = aiFailure?.localizedMessage
+                                    ?: "Couldn't detect an amount. Try e.g. 'Chai 150' or '2k grocery'."
                             }
                             return@launch
                         }
@@ -705,14 +577,16 @@ class MicMintViewModel(
         learnedRules: List<MerchantRule>
     ) {
         viewModelScope.launch {
-            val aiResult = aiService.parseExpensesWithAi(
-                rawText = rawText,
-                defaultCurrency = baseCurrency,
-                language = language,
-                learnedRules = learnedRules
-            )
-            val refined = aiResult.getOrNull().orEmpty().filter { it.amountMinor > 0L }
-            if (refined.isEmpty()) return@launch
+            _backgroundVoiceCount.value += 1
+            try {
+                val aiResult = aiService.parseExpensesWithAi(
+                    rawText = rawText,
+                    defaultCurrency = baseCurrency,
+                    language = language,
+                    learnedRules = learnedRules
+                )
+                val refined = aiResult.getOrNull().orEmpty().filter { it.amountMinor > 0L }
+                if (refined.isEmpty()) return@launch
 
             val currentUi = (dashboardState.value as? DataState.Success)?.data
             val currentIds = currentUi?.expenses?.map { it.id }?.toSet()
@@ -773,13 +647,16 @@ class MicMintViewModel(
                 savedIds.forEach { repository.deleteExpense(it) }
                 val latestUi = currentUi ?: return@launch
                 val source = ExpenseSource.fromCode(savedExpenses.first().source)
-                saveDraftsToFirestore(
-                    drafts = refined,
-                    source = source,
-                    rawText = rawText,
-                    ui = latestUi,
-                    transcript = _visualReceipt.value?.takeIf { it.savedExpenseIds == savedIds }?.transcript
-                )
+                    saveDraftsToFirestore(
+                        drafts = refined,
+                        source = source,
+                        rawText = rawText,
+                        ui = latestUi,
+                        transcript = _visualReceipt.value?.takeIf { it.savedExpenseIds == savedIds }?.transcript
+                    )
+                }
+            } finally {
+                _backgroundVoiceCount.value = (_backgroundVoiceCount.value - 1).coerceAtLeast(0)
             }
         }
     }

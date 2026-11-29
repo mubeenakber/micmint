@@ -15,13 +15,20 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Groups
@@ -60,12 +67,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
@@ -110,6 +126,7 @@ import com.example.ui.screens.SharedWalletsScreen
 import com.example.ui.theme.EmeraldDeep
 import com.example.ui.theme.MicMintTheme
 import com.example.ui.theme.MintBright
+import com.example.ui.theme.OutfitFontFamily
 import kotlinx.coroutines.launch
 
 private enum class MicMintRoute(
@@ -537,6 +554,68 @@ class MainActivity : FragmentActivity() {
         super.onDestroy()
     }
 
+    fun startDeviceDefaultSpeech(
+        language: AppLanguage,
+        viewModel: MicMintViewModel,
+        preferSystemPrompt: Boolean = false
+    ) {
+        ensureRecordAudioPermission {
+            if (!speechRecognizerController.hasAudioPermission()) return@ensureRecordAudioPermission
+
+            val callbacks = object : SpeechRecognizerCallbacks {
+                override fun onReady() = Unit
+                override fun onAmplitude(normalizedAmplitude: Float) {
+                    viewModel.onExternalSpeechAmplitude(normalizedAmplitude)
+                }
+                override fun onPartialTranscript(partialText: String) = Unit
+                override fun onFinalTranscript(transcript: String) {
+                    viewModel.onExternalSpeechResult(transcript)
+                }
+                override fun onError(message: String) {
+                    viewModel.onExternalSpeechError(message)
+                }
+            }
+
+            if (preferSystemPrompt) {
+                val launchedPrompt = launchSystemSpeechPrompt(
+                    language = language,
+                    onTranscript = { text -> viewModel.onExternalSpeechResult(text) },
+                    onError = { msg -> viewModel.onExternalSpeechError(msg) }
+                )
+                if (launchedPrompt) return@ensureRecordAudioPermission
+            }
+
+            if (speechRecognizerController.isAvailable()) {
+                viewModel.startDeviceSpeechRecording(
+                    onStartExternalSpeech = { lang ->
+                        speechRecognizerController.startListening(
+                            language = lang,
+                            callbacks = callbacks
+                        )
+                        true
+                    },
+                    onStopExternalSpeech = {
+                        speechRecognizerController.stopListening()
+                    },
+                    onCancelExternalSpeech = {
+                        speechRecognizerController.cancel()
+                    }
+                )
+            } else {
+                val launched = launchSystemSpeechPrompt(
+                    language = language,
+                    onTranscript = { text -> viewModel.onExternalSpeechResult(text) },
+                    onError = { msg -> viewModel.onExternalSpeechError(msg) }
+                )
+                if (!launched) {
+                    viewModel.onExternalSpeechError(
+                        "Device speech recognition is not installed on this phone. Use Whisper text below."
+                    )
+                }
+            }
+        }
+    }
+
     fun launchSystemSpeechPrompt(
         language: AppLanguage,
         onTranscript: (String) -> Unit,
@@ -546,6 +625,7 @@ class MainActivity : FragmentActivity() {
         val speechIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, language.speechLocale)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, language.speechLocale)
             putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak expense (e.g. Chai 150)")
         }
         if (speechIntent.resolveActivity(packageManager) == null) {
@@ -726,11 +806,82 @@ private fun MicMintApp(
             topBar = {
                 TopAppBar(
                     title = {
-                        Text(
-                            text = "MicMint",
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.Bold
-                        )
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(28.dp),
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+                            ),
+                            modifier = Modifier.testTag("top_bar_logo")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.padding(start = 5.dp, end = 14.dp, top = 4.dp, bottom = 4.dp)
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(
+                                        width = 1.5.dp,
+                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                                    ),
+                                    shadowElevation = 2.dp,
+                                    modifier = Modifier.size(38.dp)
+                                ) {
+                                    Image(
+                                        painter = painterResource(id = R.drawable.img_topbar_logo),
+                                        contentDescription = stringResource(R.string.app_name),
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .scale(1.18f)
+                                            .clip(CircleShape)
+                                    )
+                                }
+                                Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                                    Text(
+                                        text = buildAnnotatedString {
+                                            withStyle(
+                                                SpanStyle(
+                                                    color = MaterialTheme.colorScheme.onBackground,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            ) {
+                                                append("Mic")
+                                            }
+                                            withStyle(
+                                                SpanStyle(
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            ) {
+                                                append("Mint")
+                                            }
+                                        },
+                                        fontFamily = OutfitFontFamily,
+                                        fontSize = 19.sp,
+                                        lineHeight = 20.sp,
+                                        letterSpacing = (-0.3).sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "VOICE EXPENSE LEDGER",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 9.sp,
+                                            lineHeight = 11.sp,
+                                            letterSpacing = 0.9.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
                         containerColor = MaterialTheme.colorScheme.background
@@ -841,106 +992,20 @@ private fun MicMintApp(
                                             visualReceipt = visualReceipt,
                                             onConsumePrefilledTranscript = { viewModel.consumePrefilledTranscript() },
                                             onStartVoiceRecording = {
-                                                onRequestMicrophoneAndRun {
-                                                    if (!speechRecognizerController.hasAudioPermission()) {
-                                                        return@onRequestMicrophoneAndRun
-                                                    }
-                                                    if (speechRecognizerController.isAvailable()) {
-                                                        viewModel.startDeviceSpeechRecording(
-                                                            onStartExternalSpeech = { lang ->
-                                                                speechRecognizerController.startListening(
-                                                                    language = lang,
-                                                                    callbacks = object : SpeechRecognizerCallbacks {
-                                                                        override fun onReady() = Unit
-
-                                                                        override fun onAmplitude(normalizedAmplitude: Float) {
-                                                                            viewModel.onExternalSpeechAmplitude(normalizedAmplitude)
-                                                                        }
-
-                                                                        override fun onPartialTranscript(partialText: String) = Unit
-
-                                                                        override fun onFinalTranscript(transcript: String) {
-                                                                            viewModel.onExternalSpeechResult(transcript)
-                                                                        }
-
-                                                                        override fun onError(message: String) {
-                                                                            viewModel.onExternalSpeechError(message)
-                                                                        }
-                                                                    }
-                                                                )
-                                                                true
-                                                            },
-                                                            onStopExternalSpeech = {
-                                                                speechRecognizerController.stopListening()
-                                                            },
-                                                            onCancelExternalSpeech = {
-                                                                speechRecognizerController.cancel()
-                                                            }
-                                                        )
-                                                    } else {
-                                                        val uiState = (dashboardState as? DataState.Success)?.data
-                                                        val lang = AppLanguage.fromCode(uiState?.profile?.language)
-                                                        val launched = (context as? MainActivity)?.launchSystemSpeechPrompt(
-                                                            language = lang,
-                                                            onTranscript = { text -> viewModel.onExternalSpeechResult(text) },
-                                                            onError = { msg -> viewModel.onExternalSpeechError(msg) }
-                                                        ) ?: false
-                                                        if (!launched) {
-                                                            viewModel.onExternalSpeechError(
-                                                                "Device speech recognition is not installed on this phone. Use Whisper text below."
-                                                            )
-                                                        }
-                                                    }
-                                                }
+                                                val lang = AppLanguage.fromCode(ui.profile.language)
+                                                (context as? MainActivity)?.startDeviceDefaultSpeech(
+                                                    language = lang,
+                                                    viewModel = viewModel,
+                                                    preferSystemPrompt = false
+                                                )
                                             },
                                             onStartDeviceSpeech = {
-                                                onRequestMicrophoneAndRun {
-                                                    if (!speechRecognizerController.hasAudioPermission()) {
-                                                        return@onRequestMicrophoneAndRun
-                                                    }
-                                                    val uiState = (dashboardState as? DataState.Success)?.data
-                                                    val lang = AppLanguage.fromCode(uiState?.profile?.language)
-                                                    val launchedPrompt = (context as? MainActivity)?.launchSystemSpeechPrompt(
-                                                        language = lang,
-                                                        onTranscript = { text -> viewModel.onExternalSpeechResult(text) },
-                                                        onError = { msg -> viewModel.onExternalSpeechError(msg) }
-                                                    ) ?: false
-                                                    if (!launchedPrompt) {
-                                                        if (speechRecognizerController.isAvailable()) {
-                                                            viewModel.startDeviceSpeechRecording(
-                                                                onStartExternalSpeech = { recLang ->
-                                                                    speechRecognizerController.startListening(
-                                                                        language = recLang,
-                                                                        callbacks = object : SpeechRecognizerCallbacks {
-                                                                            override fun onReady() = Unit
-                                                                            override fun onAmplitude(normalizedAmplitude: Float) {
-                                                                                viewModel.onExternalSpeechAmplitude(normalizedAmplitude)
-                                                                            }
-                                                                            override fun onPartialTranscript(partialText: String) = Unit
-                                                                            override fun onFinalTranscript(transcript: String) {
-                                                                                viewModel.onExternalSpeechResult(transcript)
-                                                                            }
-                                                                            override fun onError(message: String) {
-                                                                                viewModel.onExternalSpeechError(message)
-                                                                            }
-                                                                        }
-                                                                    )
-                                                                    true
-                                                                },
-                                                                onStopExternalSpeech = {
-                                                                    speechRecognizerController.stopListening()
-                                                                },
-                                                                onCancelExternalSpeech = {
-                                                                    speechRecognizerController.cancel()
-                                                                }
-                                                            )
-                                                        } else {
-                                                            viewModel.onExternalSpeechError(
-                                                                "Device speech recognition is not installed on this phone. Use Whisper text below."
-                                                            )
-                                                        }
-                                                    }
-                                                }
+                                                val lang = AppLanguage.fromCode(ui.profile.language)
+                                                (context as? MainActivity)?.startDeviceDefaultSpeech(
+                                                    language = lang,
+                                                    viewModel = viewModel,
+                                                    preferSystemPrompt = true
+                                                )
                                             },
                                             onStopVoiceRecording = { viewModel.stopVoiceRecordingAndParse() },
                                             onCancelVoiceRecording = { viewModel.cancelVoiceRecording() },

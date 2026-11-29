@@ -66,4 +66,11 @@ class VoiceAiParsingTest {
                 .contains("mic", ignoreCase = true)
         )
     }
+
+    @Test
+    fun resolvesSpeechLocaleForUrduPunjabiAndEnglish() {
+        assertEquals("ur-PK", SpeechRecognizerController.resolveSpeechLocale(com.example.model.AppLanguage.UR, "en-GB"))
+        assertEquals("pa-IN", SpeechRecognizerController.resolveSpeechLocale(com.example.model.AppLanguage.PA, "en-GB"))
+        assertEquals("en-US", SpeechRecognizerController.resolveSpeechLocale(com.example.model.AppLanguage.EN, "en-GB"))
+    }
 }
